@@ -1,0 +1,55 @@
+{
+  "port": 4321,
+  "timeoutSec": 900,
+  "maxParallelPerProvider": 2,
+  "maxTurnsPerAgent": 0,
+  "browserIdleMinutes": 30,
+  "companyFolder": "",
+  "dataDir": "",
+  "browserPath": "",
+  "providers": {
+    "claude": {
+      "label": "Claude",
+      "command": "claude",
+      "extraArgs": [],
+      "defaultModel": "",
+      "usageApi": true,
+      "budget": {
+        "window": "5h",
+        "runs": 0,
+        "tokens": 0
+      }
+    },
+    "codex": {
+      "label": "GPT (Codex)",
+      "command": "codex",
+      "extraArgs": [],
+      "defaultModel": "",
+      "budget": {
+        "window": "5h",
+        "runs": 0,
+        "tokens": 0
+      }
+    },
+    "gemini": {
+      "label": "Gemini (Antigravity)",
+      "command": "agy",
+      "extraArgs": [],
+      "defaultModel": "",
+      "budget": {
+        "window": "24h",
+        "runs": 0,
+        "tokens": 0
+      },
+      "browserSkipPermissions": false
+    },
+    "mock": {
+      "label": "Mock (free)",
+      "budget": {
+        "window": "5h",
+        "runs": 0,
+        "tokens": 0
+      }
+    }
+  }
+}

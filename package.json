@@ -1,0 +1,20 @@
+{
+  "name": "agent-company",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Canvas to run a company of Claude, GPT (Codex) and Gemini agents",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@xyflow/react": "^12.3.6",
+    "esbuild": "^0.24.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}
