@@ -6,6 +6,7 @@ It drives the CLIs you already use and are logged into, so it runs on your subsc
 
 ![The default company on the canvas, with the quota bar at the top](docs/screenshot.png)
 *Quota values in the screenshot are demo data.*
+
 Google shut down Gemini CLI for individual users in June 2026, so Gemini boxes use the Antigravity CLI.
 
 | Box provider | CLI it runs | Install and log in once |
