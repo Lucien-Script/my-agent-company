@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position,
+  ReactFlow, ReactFlowProvider, Background, Controls, Handle, Position,
   addEdge, useNodesState, useEdgesState, useReactFlow, BaseEdge, EdgeLabelRenderer, getBezierPath, useInternalNode, ConnectionMode,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -9,7 +9,7 @@ import './styles.css';
 import { PROVIDERS, providerLabel, nodeLabel, browserMode, api, browserKey } from './engine.js';
 import { TEMPLATES } from './templates.js';
 const ARROW = { type: 'arrowclosed', width: 14, height: 14 };
-import { runAssistant, applyActions } from './assistant.js';
+import { runAssistant, applyActions, ASSISTANT_BOX } from './assistant.js';
 
 const STORE = 'agent-company:v1';
 const RunCtx = createContext({ run: {}, health: {}, catalog: {}, files: [] });
@@ -64,6 +64,29 @@ function StatusPill({ s }) {
   return <span className={`pill st-${s.status}`} title={s.status === 'resting' ? s.error : undefined}>{text}</span>;
 }
 
+// What a working agent is doing now, read live from its CLI. "Quiet" = the CLI said nothing for a while
+// outside a command (a long command, like a build, is busy, not quiet).
+const QUIET_MS = 10 * 60000;
+const isQuiet = (s) => !!(s?.status === 'working' && s.activity && !s.activity.tool && !s.activity.queued && Date.now() - s.activity.lastAt > QUIET_MS);
+function activityText(a) {
+  const now = Date.now(), quiet = now - a.lastAt, inStep = now - a.stepAt;
+  if (a.queued) return `${a.step} · ${fmtMs(inStep)}`;
+  if (a.tool) return `${a.step} · for ${fmtMs(inStep)}`;
+  if (quiet > QUIET_MS) return `no activity for ${fmtMs(quiet)} · last: ${a.step}`;
+  return `${a.step}${quiet > 20000 ? ` · last activity ${fmtMs(quiet)} ago` : ''}`;
+}
+function Activity({ s, long }) {
+  useTick(s?.status === 'working' && !!s.activity);
+  if (s?.status !== 'working' || !s.activity) return null;
+  const quiet = isQuiet(s);
+  return (
+    <div className={`activity ${quiet ? 'quiet' : s.activity.tool ? 'tool' : ''} ${long ? 'long' : ''}`}
+      title={quiet ? 'Its CLI has said nothing for a while: it may be stuck. You can restart it from its panel.' : 'What it is doing now, live'}>
+      <span className="act-dot" />{activityText(s.activity)}
+    </div>
+  );
+}
+
 function Card({ id, color, kicker, title, sub, selected, children, target = true, source = true, warn, preview = true }) {
   const { run } = useContext(RunCtx);
   const s = run[id];
@@ -73,6 +96,7 @@ function Card({ id, color, kicker, title, sub, selected, children, target = true
       <div className="card-head"><span className="kicker">{kicker}</span><StatusPill s={s} /></div>
       <div className="card-title">{title}</div>
       {sub && <div className="card-sub">{sub}</div>}
+      <Activity s={s} />
       {warn && <div className="card-warn">⚠ {warn}</div>}
       {children}
       {s?.pending > 0 && <div className="card-inbox">✉ {s.pending} new message{s.pending > 1 ? 's' : ''}</div>}
@@ -261,6 +285,34 @@ function QuotaChip({ id, q, h }) {
 
 // ---------- inspector ----------
 const Field = ({ label, children }) => <label className="field"><span>{label}</span>{children}</label>;
+// Shell & files (on by default): the agent runs commands and writes files in one folder of the workspace
+const SHELL_BLOCKED_TEXT = 'rm, del, Remove-Item, format, dd, diskpart, shutdown, sudo, reg, git clean, git reset --hard, git push --force…';
+function ShellFields({ d, set }) {
+  const on = d.shell !== 'off';
+  const [folder, setFolder] = useState(d.shellFolder || '');
+  const [cmds, setCmds] = useState(d.shellCommands || '');
+  useEffect(() => { setFolder(d.shellFolder || ''); setCmds(d.shellCommands || ''); }, [d.shellFolder, d.shellCommands]);
+  if (d.provider === 'mock') return null;
+  return (
+    <Field label="Shell & files">
+      <div className="custom-model">
+        <select value={on ? 'on' : 'off'} onChange={(e) => set({ shell: e.target.value })}>
+          <option value="on">On, in one workspace folder</option>
+          <option value="off">Off (text only, reads files)</option>
+        </select>
+      </div>
+      {on && (
+        <>
+          <input value={folder} placeholder="Folder in the workspace (default: one shared by this company)" onChange={(e) => setFolder(e.target.value)} onBlur={() => set({ shellFolder: folder.trim() })} title="In the data folder's workspace. Agents with the same folder share it." />
+          <input value={cmds} placeholder="Allowed commands (empty: all except destructive ones)" onChange={(e) => setCmds(e.target.value)} onBlur={() => set({ shellCommands: cmds })} />
+          <p className="hint">{d.provider === 'claude' ? `Refused to Claude: ${SHELL_BLOCKED_TEXT}`
+            : d.provider === 'codex' ? 'GPT (Codex): writes only in this folder (its sandbox), any command; it is told not to delete.'
+            : 'Gemini (agy): runs without its permission checks; it is told not to delete.'}</p>
+        </>
+      )}
+    </Field>
+  );
+}
 const ProviderSelect = ({ value, onChange, short }) => (
   <select value={value} onChange={(e) => onChange(e.target.value)}>
     {Object.keys(PROVIDERS).map((k) => <option key={k} value={k}>{short ? providerLabel(k) : PROVIDER_OPTIONS[k]}</option>)}
@@ -420,7 +472,7 @@ function OutputPanel({ s, type }) {
   );
 }
 
-function AgentControls({ node, s, onWake, onMessage, onForget }) {
+function AgentControls({ node, s, onWake, onMessage, onForget, onRestart }) {
   const [text, setText] = useState('');
   const [note, setNote] = useState('');
   const send = async () => {
@@ -432,6 +484,7 @@ function AgentControls({ node, s, onWake, onMessage, onForget }) {
   const working = s?.status === 'working';
   return (
     <div className="agent-ctl">
+      <Activity s={s} long />
       <Field label={`Message ${nodeLabel(node)} as the founder`}>
         <textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. Focus on European labs first"
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
@@ -439,6 +492,10 @@ function AgentControls({ node, s, onWake, onMessage, onForget }) {
       <div className="row-btns">
         <button className="primary" onClick={send} disabled={!text.trim()}>✉ Send</button>
         <button onClick={async () => { const j = await onWake(node.id); setNote(j?.error || ''); }} disabled={working} title="Give it a turn now, even without new messages">⏵ Wake now</button>
+        <button className={isQuiet(s) ? 'warn-btn' : ''} onClick={async () => {
+          if (working && !window.confirm(`Restart ${nodeLabel(node)}?${s?.activity ? `\n\nNow: ${activityText(s.activity)}${s.activity.tool ? '\n(it is running a command: it is probably busy, not stuck)' : ''}` : ''}\n\nIts current turn is stopped and it starts again on a new conversation. Its messages and journal are kept.`)) return;
+          const j = await onRestart(node.id); setNote(j?.error || 'Restarting…'); if (!j?.error) setTimeout(() => setNote(''), 3000);
+        }} title="Stop its current turn (stuck?) and start it again on a new conversation. Messages and journal are kept.">↻ Restart</button>
         {node.type === 'agent' && <button className="ghost" onClick={() => { if (window.confirm(`Erase ${nodeLabel(node)}'s memory (its conversation and journal)? Its next turn starts fresh.`)) onForget(node.id); }} title="Erase its memory">Forget memory</button>}
       </div>
       {note && <p className="hint">{note}</p>}
@@ -525,7 +582,7 @@ function FileFields({ d, set, bind }) {
   );
 }
 
-function Inspector({ node, s, update, onDelete, onShowBrowser, onWake, onMessage, onForget }) {
+function Inspector({ node, s, update, onDelete, onShowBrowser, onWake, onMessage, onForget, onRestart }) {
   if (!node) {
     return (
       <aside className="inspector empty">
@@ -542,7 +599,6 @@ function Inspector({ node, s, update, onDelete, onShowBrowser, onWake, onMessage
         <p>Agents write to you in the <b>Messages</b> tab under the canvas. You can message any of them at any time.</p>
         <p>Your companies are listed on the left. Each one keeps its own agents, memory, messages and browser logins, and several can run at the same time. Double-click a name to rename it.</p>
         <p>Ask the <b>Assistant</b> to build or change the company: "add a marketing department of 4 people".</p>
-        <p>Use the <b>Mock</b> template to test the canvas without spending quota.</p>
       </aside>
     );
   }
@@ -583,13 +639,14 @@ function Inspector({ node, s, update, onDelete, onShowBrowser, onWake, onMessage
               {browserMode(d) !== 'off' && <button className="ghost" onClick={() => onShowBrowser(node.id)} title="Show this agent's browser">🌐 Show</button>}
             </div>
           </Field>
+          <ShellFields d={d} set={set} />
           <Field label="Instructions"><textarea rows={8} {...bind('instructions')} placeholder="What this agent is responsible for, who it should talk to, when its job is done" /></Field>
         </>
       )}
       {node.type === 'council' && <><CouncilFields d={d} set={set} /><DepartmentField d={d} set={set} /></>}
       {node.type === 'result' && <Field label="Name"><input {...bind('name')} /></Field>}
       {node.type === 'file' && <FileFields d={d} set={set} bind={bind} />}
-      {(node.type === 'agent' || node.type === 'council') && <AgentControls node={node} s={s} onWake={onWake} onMessage={onMessage} onForget={onForget} />}
+      {(node.type === 'agent' || node.type === 'council') && <AgentControls node={node} s={s} onWake={onWake} onMessage={onMessage} onForget={onForget} onRestart={onRestart} />}
       <OutputPanel s={s} type={node.type} />
     </aside>
   );
@@ -658,12 +715,15 @@ function MessagesView({ messages, actors, onSend, onSelect, showAll, setShowAll 
   );
 }
 
-function AssistantDock({ open, height, chat, setChat, setOpen, setHeight, nodes, edges, run, onApply, onUndo, canUndo, onRun, running, tab, setTab, messages, onFounderMessage, onSelect, companyStatus, showAll, setShowAll, unread, companyId }) {
+function AssistantDock({ onSent, open, height, chat, setChat, setOpen, setHeight, nodes, edges, run, onApply, onUndo, canUndo, onRun, running, tab, setTab, messages, onFounderMessage, onSelect, companyStatus, showAll, setShowAll, unread, companyId }) {
   const chatKey = `${CHAT_STORE}:${companyId}`; // one assistant conversation per company
   const [msgs, setMsgs] = useState(() => { try { return JSON.parse(localStorage.getItem(chatKey)) || []; } catch { return []; } });
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(null);
-  const abortRef = useRef(null), listRef = useRef(null);
+  const abortRef = useRef(null), listRef = useRef(null), inputRef = useRef(null);
+  const [glow, setGlow] = useState(true); // highlighted for a moment when the app opens
+  useEffect(() => { const t = setTimeout(() => setGlow(false), 4000); return () => clearTimeout(t); }, []);
+  useEffect(() => { if (open && tab === 'assistant') setTimeout(() => inputRef.current?.focus(), 50); }, [open, tab]);
   useTick(!!busy);
   useEffect(() => { if (companyId) try { localStorage.setItem(chatKey, JSON.stringify(msgs.slice(-60))); } catch {} }, [msgs]);
   useEffect(() => { if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight; }, [msgs, busy, open]);
@@ -672,6 +732,7 @@ function AssistantDock({ open, height, chat, setChat, setOpen, setHeight, nodes,
     const message = String(text ?? input).trim();
     if (!message || busy) return;
     setInput('');
+    onSent?.();
     const history = msgs;
     setMsgs((m) => [...m, { role: 'user', text: message, at: Date.now() }]);
     const ac = new AbortController();
@@ -699,7 +760,7 @@ function AssistantDock({ open, height, chat, setChat, setOpen, setHeight, nodes,
   };
 
   return (
-    <section className={`dock ${open ? '' : 'closed'}`} style={open ? { height } : undefined}>
+    <section className={`dock ${open ? '' : 'closed'} ${glow && open && tab === 'assistant' ? 'glow' : ''}`} style={open ? { height } : undefined} onPointerDown={() => glow && setGlow(false)}>
       {open && <div className="dock-resize" onPointerDown={startResize} title="Drag to resize" />}
       <div className="dock-head">
         <button className="ghost dock-title" onClick={() => setOpen(!open)} title={open ? 'Collapse' : 'Expand'}>{open ? '▾' : '▸'}</button>
@@ -712,6 +773,11 @@ function AssistantDock({ open, height, chat, setChat, setOpen, setHeight, nodes,
             <ProviderSelect value={chat.provider} onChange={(v) => setChat({ provider: v, model: '', effort: '' })} short />
             <ModelPicker key={chat.provider} provider={chat.provider} value={chat.model} onChange={(v) => setChat({ ...chat, model: v })} />
             <EffortPicker provider={chat.provider} model={chat.model} value={chat.effort} onChange={(v) => setChat({ ...chat, effort: v })} />
+            {chat.provider !== 'mock' && (
+              <label className="dock-web" title="Let the assistant use its own web browser (visible in the 🌐 Browsers panel, entry 'Assistant')">
+                <input type="checkbox" checked={chat.browser !== 'off'} onChange={(e) => setChat({ ...chat, browser: e.target.checked ? 'own' : 'off' })} /> 🌐 Web
+              </label>
+            )}
           </div>
         )}
         <div className="spacer" />
@@ -723,7 +789,7 @@ function AssistantDock({ open, height, chat, setChat, setOpen, setHeight, nodes,
           <div className="dock-list" ref={listRef}>
             {!msgs.length && (
               <div className="dock-empty">
-                <p>Ask me to build or change the company, or ask about it. I answer from the canvas, the agents' work and messages, past runs, the quotas, and the files in the company folder.</p>
+                <p>Ask me to build or change the company, or ask about it. I answer from the canvas, the agents' work and messages, past runs, the quotas, the files in the company folder{chat.browser !== 'off' && chat.provider !== 'mock' ? ', and the web (with my own browser)' : ''}.</p>
                 <div className="examples">{EXAMPLES.map((x) => <button key={x} className="ghost" onClick={() => send(x)}>{x}</button>)}</div>
               </div>
             )}
@@ -744,7 +810,7 @@ function AssistantDock({ open, height, chat, setChat, setOpen, setHeight, nodes,
             {busy && <div className="msg assistant"><div className="msg-body thinking">{busy.phase}… {Math.round((Date.now() - busy.t0) / 1000)}s</div></div>}
           </div>
           <div className="dock-input">
-            <textarea rows={2} value={input} placeholder="e.g. Add a marketing department of 4 people (Enter to send, Shift+Enter for a new line)"
+            <textarea ref={inputRef} className="assistant-input" rows={2} value={input} placeholder={msgs.length ? 'e.g. Add a marketing department of 4 people (Enter to send, Shift+Enter for a new line)' : 'Describe what company you want to build (Enter to send)'}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
             {busy ? <button onClick={() => abortRef.current?.abort()}>■ Stop</button> : <button className="primary" onClick={() => send()} disabled={!input.trim()}>Send</button>}
@@ -855,8 +921,11 @@ function LiveView({ id, status, running, onWindow }) {
   );
 }
 
-function BrowserPanel({ open, setOpen, width, setWidth, nodes, run, focusId, setFocusId, companyId }) {
-  const agents = nodes.filter((n) => n.type === 'agent' && browserMode(n.data) !== 'off');
+function BrowserPanel({ open, setOpen, width, setWidth, nodes, run, focusId, setFocusId, companyId, assistantWeb }) {
+  const agents = useMemo(() => [
+    ...(assistantWeb ? [{ id: ASSISTANT_BOX, type: 'agent', data: { name: 'Assistant' } }] : []), // the chat assistant's own browser
+    ...nodes.filter((n) => n.type === 'agent' && browserMode(n.data) !== 'off'),
+  ], [nodes, assistantWeb]);
   const bk = (a) => browserKey(companyId, a.id); // each company's agents have their own browser profiles
   const ids = agents.map(bk).join(',');
   const [status, setStatus] = useState({});
@@ -1011,7 +1080,8 @@ function Flow() {
   const [messages, setMessages] = useState([]);
   const [messagesOf, setMessagesOf] = useState(null); // which company the messages shown belong to
   const [flash, setFlash] = useState({});
-  const [settings, setSettings] = useState(initial.settings);
+  const [settings, setSettings] = useState(() => ({ ...initial.settings, dockTab: 'assistant', chatOpen: true })); // at startup: the assistant's chat is open
+  const [intro, setIntro] = useState(true); // at startup: a line on the canvas points to the assistant's chat
   const [files, setFiles] = useState([]);
   const [filesFolder, setFilesFolder] = useState('');
   const refreshFiles = useCallback(() => fetch('/api/files').then((r) => r.json()).then((j) => { setFiles(j.files || []); setFilesFolder(j.folder || ''); }).catch(() => {}), []);
@@ -1182,6 +1252,7 @@ function Flow() {
   const sendFounder = (to, text) => act((id, g) => api.message(id, to, text, g));
   const wake = (boxId) => act((id, g) => api.wake(id, boxId, g));
   const forget = (boxId) => act((id) => api.forget(id, boxId));
+  const restart = (boxId) => act((id, g) => api.restart(id, boxId, g));
   const resetOutputs = () => act((id) => api.reset(id));
 
   const onConnect = useCallback((c) => setEdges((es) => (es.some((e) => (e.source === c.source && e.target === c.target) || (e.source === c.target && e.target === c.source))
@@ -1336,14 +1407,7 @@ function Flow() {
         <header className="top">
           <div className="brand" title={current?.name || ''}><span className="logo">◆</span><span className="brand-name">{current?.name || 'Agent Company'}</span></div>
           <button onClick={resetOutputs} disabled={running} title="Clear the boxes' work and the messages (agents keep their memory)"><span className="wide">Clear outputs</span><span className="narrow">Clear</span></button>
-          <select className="tpl" value="" onChange={(e) => loadTemplate(e.target.value)} title="Start a new company from a template">
-            <option value="">Templates…</option>
-            {Object.entries(TEMPLATES).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}
-          </select>
           <button onClick={() => setSettings((x) => ({ ...x, browserOpen: !x.browserOpen }))} title="The agents' browsers">🌐<span className="wide"> Browsers</span></button>
-          <button onClick={exportJson}>Export</button>
-          <button onClick={() => fileRef.current?.click()}>Import</button>
-          <input type="file" accept=".json,application/json" ref={fileRef} hidden onChange={importJson} />
           <div className="spacer" />
           <div className="quotas">{['claude', 'codex', 'gemini'].map((id) => <QuotaChip key={id} id={id} q={quotas?.[id]} h={health[id]} />)}</div>
         </header>
@@ -1367,6 +1431,13 @@ function Flow() {
           </nav>
           <div className="center">
           <div className="canvas">
+            {intro && settings.dockTab === 'assistant' && settings.chatOpen !== false && (
+              <div className="intro" onClick={() => setIntro(false)} title="Click to hide">
+                <div className="intro-title">Describe what company you want to build</div>
+                <div className="intro-sub">Type it in the assistant's chat below, for example: "a small team that finds and sells vintage cameras online".</div>
+                <div className="intro-arrow">↓</div>
+              </div>
+            )}
             <ReactFlow
               nodes={nodesView} edges={edgesView} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
               onNodesChange={onNodesChangeAll} onEdgesChange={onEdgesChange} onConnect={onConnect}
@@ -1376,10 +1447,9 @@ function Flow() {
             >
               <Background gap={22} size={1.2} color="#2a2f3a" />
               <Controls />
-              <MiniMap pannable zoomable nodeColor={colorOf} maskColor="rgba(10,12,16,0.7)" />
             </ReactFlow>
           </div>
-          <AssistantDock key={companyId || 'none'} companyId={companyId}
+          <AssistantDock key={companyId || 'none'} companyId={companyId} onSent={() => setIntro(false)}
             open={settings.chatOpen !== false} setOpen={(v) => setSettings((s) => ({ ...s, chatOpen: v }))}
             height={settings.chatHeight || 260} setHeight={(h) => setSettings((s) => ({ ...s, chatHeight: h }))}
             chat={settings.chat || { provider: 'claude', model: '', effort: '' }} setChat={setChat}
@@ -1389,11 +1459,12 @@ function Flow() {
             messages={messages} onFounderMessage={sendFounder} onSelect={selectBox} companyStatus={companyState.status}
             showAll={!!settings.showAllMessages} setShowAll={(v) => setSettings((x) => ({ ...x, showAllMessages: v }))} unread={unread} />
           </div>
-          <Inspector node={selected} s={run[selectedId]} update={update} onDelete={del} onWake={wake} onMessage={sendFounder} onForget={forget}
+          <Inspector node={selected} s={run[selectedId]} update={update} onDelete={del} onWake={wake} onMessage={sendFounder} onForget={forget} onRestart={restart}
             onShowBrowser={(id) => { setBrowserFocus(id); setSettings((x) => ({ ...x, browserOpen: true })); }} />
           <BrowserPanel open={!!settings.browserOpen} setOpen={(v) => setSettings((x) => ({ ...x, browserOpen: v }))}
             width={settings.browserWidth || 640} setWidth={(w) => setSettings((x) => ({ ...x, browserWidth: w }))}
-            nodes={nodes} run={run} focusId={browserFocus} setFocusId={setBrowserFocus} companyId={companyId} />
+            nodes={nodes} run={run} focusId={browserFocus} setFocusId={setBrowserFocus} companyId={companyId}
+            assistantWeb={(settings.chat?.provider || 'claude') !== 'mock' && settings.chat?.browser !== 'off'} />
         </div>
       </div>
     </RunCtx.Provider>

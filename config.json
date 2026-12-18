@@ -41,7 +41,8 @@
         "runs": 0,
         "tokens": 0
       },
-      "browserSkipPermissions": false
+      "browserSkipPermissions": false,
+      "shellSkipPermissions": true
     },
     "mock": {
       "label": "Mock (free)",

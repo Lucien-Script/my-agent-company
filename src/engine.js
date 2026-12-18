@@ -41,6 +41,7 @@ export const api = {
   message: (id, to, text, graph) => req(`/api/companies/${id}/message`, 'POST', { to, text, ...graph }),
   wake: (id, boxId, graph) => req(`/api/companies/${id}/wake`, 'POST', { id: boxId, ...graph }),
   forget: (id, boxId) => req(`/api/companies/${id}/forget`, 'POST', { id: boxId }),
+  restart: (id, boxId, graph) => req(`/api/companies/${id}/restart`, 'POST', { id: boxId, ...graph }),
   reset: (id) => req(`/api/companies/${id}/reset`, 'POST', {}),
 };
 // Agents' browser profiles are per company (the first company keeps its old profile names)

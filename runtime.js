@@ -46,7 +46,7 @@ function parseTurnReply(text) {
   return { summary: cut(t.split('\n')[0], 200), work: t, messages: [], status: 'done', unparsed: true };
 }
 
-function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveRun, dataDir, companyDir, defaults = {}, closeBrowser = async () => {}, browserKey = (id) => id, companyId = '' }) {
+function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveRun, dataDir, companyDir, defaults = {}, closeBrowser = async () => {}, browserKey = (id) => id, companyId = '', workDir = '' }) {
   const SESSIONS = path.join(dataDir, 'sessions.json');
   let sessions = {};
   try { sessions = JSON.parse(fs.readFileSync(SESSIONS, 'utf8')); } catch {}
@@ -194,6 +194,17 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
     }
     return `\n## Files you can use (and upload with your browser)\n${parts.join('\n')}`;
   }
+  // shell commands and file writes in one workspace folder, when the founder allowed it on the box
+  // on by default; "shell": "off" turns it off. Default folder: one per company, shared by its agents
+  const shellOf = (d) => (d?.provider === 'mock' || d?.shell === 'off' ? null
+    : { folder: String(d?.shellFolder || '').trim() || `lab-${companyId || 'main'}`, commands: String(d?.shellCommands || '') });
+  function shellBlock(d) {
+    const sh = shellOf(d);
+    if (!sh) return `\n## Shell and files\nYou can't run shell commands or write files. If the task needs it, message the founder: they can allow it on your box (Shell & files).`;
+    const where = path.join(workDir || path.join(dataDir, 'workspace'), sh.folder.replace(/^[\\/]*workspace[\\/]/i, ''));
+    const cmds = sh.commands.split(/[\s,]+/).filter(Boolean);
+    return `\n## Shell and files\nThe founder allowed you to write files and run shell commands in ${where} (your working folder${d.provider === 'claude' ? '' : ' for this turn'}). Work only inside it.${cmds.length ? ` Allowed commands: ${cmds.join(', ')}${d.provider === 'claude' ? ' (other commands are refused)' : ''}.` : ' You may run any command (git, curl, compilers, cmake, wsl, ssh...).'} Never delete files or folders (rm, del, Remove-Item, git clean...), never force-push, never use sudo or change system settings: if something must be deleted, ask the founder. Don't delete or change anything outside that folder, and ask the founder before anything that costs money, uses credentials or reaches other machines than the ones they named.`;
+  }
   function browserBlock(d) {
     const m = browserMode(d);
     if (m === 'own') return `\n## Your web browser\nYou have your own web browser (the "browser" tools). Use it when the task needs the web. It keeps its logins between turns. If a site needs a login you don't have, don't guess credentials: message the founder which site needs a login (they can log in from your browser panel), and carry on with what you can do.\nIf a page asks you to prove you are human (a CAPTCHA, a Cloudflare check), don't try to get past it: message the founder which page it is (they can complete it themselves), and carry on with something else.\nUploads: give the browser's file upload tool the full path of the file. Upload only files listed in "Files you can use", files of the company folder (${companyDir}), or files the founder named.`;
@@ -219,6 +230,7 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
     founder: 'The founder woke you up: check where things stand and carry on with your work.',
     retry: 'Your previous turn did not complete (error or quota). Do it again.',
     resume: 'The company was restarted while you were working. Check where you are and carry on.',
+    restarted: 'The founder restarted you: your previous turn got stuck and was stopped, and you start a new conversation (your journal below is your memory). Check where you are and carry on, in smaller steps.',
   };
 
   async function agentPrompt(node, b, inbox, kickoff, why, resumed, files) {
@@ -239,6 +251,7 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
       `\n## Your contacts (two-way: they can message you too)\n${contactsBlock(node)}`,
       await filesBlock(files),
       browserBlock(d),
+      shellBlock(d),
       journalBlock(b),
       `\n## New since your last turn (${new Date().toString()})\n${news}`,
       turnLine,
@@ -248,7 +261,12 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
   // ---------- turns ----------
   const track = (id, child) => { if (!co.children.has(id)) co.children.set(id, new Set()); co.children.get(id).add(child); };
   async function call(boxId, params) {
-    return withSlot(params.provider, () => (co.status !== 'running' || shuttingDown ? { error: 'Stopped' } : runAgent(params, (c) => track(boxId, c))));
+    const gen = co.boxes[boxId]?.gen; // a turn restarted by the founder doesn't start its queued calls
+    // live activity on the box ("running `make`", "thinking"...); a council's members share the box's line
+    const live = (a) => { if (co.boxes[boxId]?.gen === gen && co.boxes[boxId]?.running) patchBox(boxId, { activity: a }); };
+    const t = Date.now();
+    live({ step: `waiting for a free ${params.provider} slot`, stepAt: t, lastAt: t, tool: false, queued: true });
+    return withSlot(params.provider, () => (co.status !== 'running' || shuttingDown || co.boxes[boxId]?.gen !== gen ? { error: 'Stopped' } : runAgent({ ...params, onActivity: live }, (c) => track(boxId, c))));
   }
 
   async function agentTurn(node, b, inbox, kickoff, why) {
@@ -263,14 +281,14 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
     const s = sessions[node.id];
     const canResume = s && s.provider === d.provider && s.id && d.provider !== 'mock' && !noResume[d.provider];
     let prompt = await agentPrompt(node, b, inbox, kickoff, why, canResume, files);
-    let r = await call(node.id, { provider: d.provider, model: d.model, effort: d.effort, prompt, ...access, browser, session: canResume ? s.id : null });
+    let r = await call(node.id, { provider: d.provider, model: d.model, effort: d.effort, prompt, ...access, browser, shell: shellOf(d), session: canResume ? s.id : null });
     if (canResume && r.error && co.status === 'running' && !shuttingDown && !LIMIT_RE.test(r.error)) {
       // the CLI could not resume its conversation: start a new one, with the journal
       if (/unexpected argument|unrecognized|unknown (flag|option|argument)|Usage:/i.test(r.error)) noResume[d.provider] = true; // this CLI version can't resume this way
       delete sessions[node.id];
       patchBox(node.id, { phase: 'starting a new conversation' });
       prompt = await agentPrompt(node, b, inbox, kickoff, why, false, files);
-      r = await call(node.id, { provider: d.provider, model: d.model, effort: d.effort, prompt, ...access, browser, session: null });
+      r = await call(node.id, { provider: d.provider, model: d.model, effort: d.effort, prompt, ...access, browser, shell: shellOf(d), session: null });
     }
     if (r.sessionId && d.provider !== 'mock') { sessions[node.id] = { provider: d.provider, id: r.sessionId, at: new Date().toISOString() }; saveSessions(); }
     if (r.error) { const e = new Error(r.error); e.fatal = !!r.fatal; throw e; }
@@ -329,6 +347,7 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
   async function runTurn(id) {
     const node = co.byId[id], b = co.boxes[id];
     const inbox = b.inbox || [], kickoff = !!b.kickoff, why = b.wakeReason || 'continue';
+    const gen = (b.gen = (b.gen || 0) + 1); // restart() moves gen on: this turn's late result is then ignored
     b.inflight = { inbox, kickoff };
     b.inbox = []; b.kickoff = false; b.wantsTurn = false; b.wakeReason = null; b.wakeAt = null; b.restUntil = null; b.running = true;
     armTimer(id);
@@ -337,6 +356,7 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
     patchBox(id, { status: 'working', startedAt: t0, phase: null, error: null, turns: b.turns, pending: 0, wakeAt: null, restUntil: null });
     try {
       const res = node.type === 'council' ? await councilTurn(node, b, inbox, kickoff) : await agentTurn(node, b, inbox, kickoff, why);
+      if (b.gen !== gen) return; // restarted by the founder meanwhile
       if (co.status !== 'running' || shuttingDown) throw new Error('Stopped');
       const { reply } = res;
       const sent = [];
@@ -362,6 +382,7 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
         history: b.journal, transcript: res.transcript || null, unparsed: !!reply.unparsed, wakeAt: b.wakeAt || null, error: null,
       });
     } catch (e) {
+      if (b.gen !== gen) return; // restarted by the founder: the new turn is already on its way
       if (shuttingDown) return; // the state was saved with this turn's messages: it is redone after the restart
       if (co.status !== 'running' || e.message === 'Stopped') {
         b.inflight = null;
@@ -385,9 +406,12 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
         }
       }
     } finally {
+      if (b.gen === gen) {
       b.running = false;
+      patchBox(id, { activity: null });
       co.children.delete(id);
       if (!shuttingDown) { armTimer(id); persist(); pump(); }
+      }
     }
   }
 
@@ -440,7 +464,7 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
       const prev = old[n.id] || {};
       co.boxes[n.id] = fresh
         ? { ...newBox(n), journal: prev.journal || memory[n.id] || [] }
-        : { ...newBox(n), ...prev, inbox: prev.inbox || [], limitHit: false, running: false, // unread messages stay
+        : { ...newBox(n), ...prev, inbox: prev.inbox || [], limitHit: false, running: false, activity: null, // unread messages stay
           status: ['error', 'stopped', 'limit', 'working', 'queued'].includes(prev.status) ? 'done' : prev.status || newBox(n).status };
     }
     if (fresh) co.messages = [];
@@ -524,6 +548,28 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
       if (co.status === 'idle') begin(false);
       armTimer(id);
       pump();
+    },
+    // A stuck turn: its CLI is ended, its messages go back to its inbox, and it starts again on a new
+    // conversation (its journal is kept). Works when it is idle too (a fresh start).
+    restart({ id, nodes, edges, settings }) {
+      if (co.status === 'stopping') throw new Error('The company is stopping');
+      syncGraph(nodes, edges, settings);
+      const b = co.boxes[id], node = co.byId[id];
+      if (!b || !node || !isActor(node)) throw new Error('Only agents and councils can be restarted');
+      if (b.running) {
+        b.gen = (b.gen || 0) + 1;
+        for (const c of co.children.get(id) || []) killTree(c);
+        co.children.delete(id);
+        if (b.inflight) { b.inbox = [...(b.inflight.inbox || []), ...(b.inbox || [])]; b.kickoff = b.kickoff || b.inflight.kickoff; b.inflight = null; }
+        b.running = false;
+      }
+      delete sessions[id]; saveSessions();
+      b.retries = 0; b.limitHit = false; b.restUntil = null; b.wakeAt = null;
+      b.wantsTurn = true; b.wakeReason = 'restarted';
+      if (node.type === 'council' && !(b.inbox || []).length) b.kickoff = true;
+      patchBox(id, { status: 'queued', phase: 'restarting', activity: null, error: null, restUntil: null, wakeAt: null, pending: (b.inbox || []).length });
+      if (co.status === 'idle') begin(false);
+      armTimer(id); persist(); pump();
     },
     async stop() {
       if (co.status !== 'running') return;

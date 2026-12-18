@@ -111,7 +111,7 @@ function childEnv() {
   if (!cfg.providers.claude?.useApiKey) for (const k of Object.keys(env)) if (k.toUpperCase() === 'ANTHROPIC_API_KEY') delete env[k];
   return env;
 }
-function runProcess(cmd, args, { input = '', cwd = WORK, timeoutMs, onSpawn } = {}) {
+function runProcess(cmd, args, { input = '', cwd = WORK, timeoutMs, onSpawn, onStdout, onStderr } = {}) {
   const useShell = IS_WIN && /\.(cmd|bat)$/i.test(cmd);
   return new Promise((resolve) => {
     const opts = { cwd, env: childEnv(), windowsHide: true };
@@ -124,8 +124,8 @@ function runProcess(cmd, args, { input = '', cwd = WORK, timeoutMs, onSpawn } = 
     } catch (e) { return resolve({ code: -1, stdout: '', stderr: String(e.message) }); }
     onSpawn && onSpawn(child);
     let stdout = '', stderr = '', timedOut = false;
-    child.stdout.on('data', (d) => { stdout += d; });
-    child.stderr.on('data', (d) => { stderr += d; });
+    child.stdout.on('data', (d) => { stdout += d; onStdout?.(String(d)); });
+    child.stderr.on('data', (d) => { stderr += d; onStderr?.(String(d)); });
     const timer = setTimeout(() => { timedOut = true; killTree(child); }, timeoutMs || cfg.timeoutSec * 1000);
     child.on('error', (e) => { stderr += '\n' + e.message; });
     child.on('close', (code) => {
@@ -189,6 +189,31 @@ function dedupeLimits(list) {
   return [...m.values()];
 }
 
+// ---------- live activity ----------
+// The CLIs report each step as it happens (stream-json / --json). The app reads them live to show what an agent
+// is doing now ("running `make`", "browsing github.com", "thinking") and when it last did something.
+const baseName = (p) => String(p || '').split(/[\\/]/).pop();
+const hostOf = (u) => { try { return new URL(u).host; } catch { return clipTxt(u, 50); } };
+const clipTxt = (t, n = 70) => { const x = String(t ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? x.slice(0, n) + '…' : x; };
+function describeTool(name, input) {
+  const n = String(name || '').split('__').pop();
+  const i = input && typeof input === 'object' ? input : {};
+  const cmd = i.command ?? i.cmd;
+  if (/^(bash|shell|run_shell_command|exec_command|run_command|command)$/i.test(n) || (cmd && !/^browser_/.test(n))) return { text: `running \`${clipTxt(Array.isArray(cmd) ? cmd.join(' ') : cmd, 80)}\``, tool: true };
+  if (/^(read|view_file|read_file|read_many_files)$/i.test(n)) return { text: `reading ${baseName(i.file_path || i.path || i.absolute_path)}`.trim() };
+  if (/^(write|edit|multiedit|replace|write_file|create_file|edit_file)$/i.test(n)) return { text: `writing ${baseName(i.file_path || i.path)}`.trim() };
+  if (/^(glob|grep|search_file_content|list_directory|ls|find_files)$/i.test(n)) return { text: 'searching files' };
+  if (/web_?search|google_search/i.test(n)) return { text: `searching the web${i.query ? `: ${clipTxt(i.query, 50)}` : ''}` };
+  if (/web_?fetch/i.test(n)) return { text: `reading ${hostOf(i.url)}` };
+  if (n === 'browser_navigate') return { text: `browsing ${hostOf(i.url)}` };
+  if (/^browser_(snapshot|take_screenshot)$/.test(n)) return { text: 'reading a web page' };
+  if (/^browser_(type|fill_form|press_key)$/.test(n)) return { text: 'typing in a web page' };
+  if (/^browser_/.test(n)) return { text: `using the browser (${n.slice(8).replace(/_/g, ' ')})` };
+  if (/todo/i.test(n)) return { text: 'planning' };
+  if (/^(task|agent)$/i.test(n)) return { text: 'running a sub-agent', tool: true };
+  return { text: `using ${n.replace(/_/g, ' ')}` };
+}
+
 // ---------- providers ----------
 const PROVIDERS = {
   claude: {
@@ -197,6 +222,19 @@ const PROVIDERS = {
         ...tools, ...dirs.flatMap((d) => ['--add-dir', d])],
       input: prompt,
     }),
+    activity(e) {
+      if (e.type === 'system' && e.subtype === 'init') return { text: 'thinking' };
+      if (e.type === 'assistant') {
+        const c = e.message?.content || [];
+        const t = [...c].reverse().find((x) => x.type === 'tool_use');
+        if (t) return describeTool(t.name, t.input);
+        if (c.some((x) => x.type === 'text')) return { text: 'writing' };
+        if (c.some((x) => x.type === 'thinking')) return { text: 'thinking' };
+      }
+      if (e.type === 'user') return { text: 'thinking' }; // a tool finished
+      if (e.type === 'result') return { text: 'finishing' };
+      return null;
+    },
     parse(stdout) {
       const ev = jsonLines(stdout);
       const res = [...ev].reverse().find((e) => e.type === 'result');
@@ -219,13 +257,26 @@ const PROVIDERS = {
   },
   codex: {
     // Codex's read-only sandbox can read any file, so it needs no extra folders; images are attached with -i.
-    build: ({ model, effort, prompt, outFile, images = [], tools = [], session }) => ({
+    build: ({ model, effort, prompt, outFile, images = [], tools = [], session, shellDir }) => ({
       // exec's options go before "resume"; images belong to the resume subcommand when resuming
-      args: ['exec', ...(session ? [] : images.flatMap((i) => ['-i', i])), ...tools, '--json', '--skip-git-repo-check', '--sandbox', 'read-only', '--output-last-message', outFile,
+      args: ['exec', ...(session ? [] : images.flatMap((i) => ['-i', i])), ...tools, '--json', '--skip-git-repo-check', ...(shellDir ? ['--sandbox', 'workspace-write', '-C', shellDir, '-c', 'sandbox_workspace_write.network_access=true'] : ['--sandbox', 'read-only']), '--output-last-message', outFile,
         ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort=${effort}`] : []),
         ...(session ? ['resume', ...images.flatMap((i) => ['-i', i]), session] : []), '-'],
       input: prompt,
     }),
+    activity(e) {
+      const it = e.item, t = e.type;
+      if (t === 'thread.started' || t === 'turn.started') return { text: 'thinking' };
+      if (it && t === 'item.started') {
+        if (it.type === 'command_execution') return { text: `running \`${clipTxt(it.command, 80)}\``, tool: true };
+        if (it.type === 'mcp_tool_call') return describeTool(it.tool, it.arguments);
+        if (it.type === 'web_search') return { text: `searching the web${it.query ? `: ${clipTxt(it.query, 50)}` : ''}` };
+        if (it.type === 'file_change') return { text: `writing ${(it.changes || []).map((c) => baseName(c.path)).slice(0, 3).join(', ')}`.trim() };
+      }
+      if (it && t === 'item.completed') return { text: it.type === 'agent_message' ? 'writing' : 'thinking' };
+      if (t === 'turn.completed') return { text: 'finishing' };
+      return null;
+    },
     parse(stdout, outFile) {
       const ev = jsonLines(stdout);
       let text = null;
@@ -256,6 +307,16 @@ const PROVIDERS = {
       const m = [...(session ? ['--conversation', session] : []), ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), ...dirs.flatMap((d) => ['--add-dir', d]), ...tools];
       if (!/\.(cmd|bat)$/i.test(exe) && prompt.length < 28000) return { args: ['-p', prompt, '--output-format', 'json', ...m], input: '' };
       return { args: ['--input-format', 'stream-json', '--output-format', 'stream-json', ...m], input: JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n' };
+    },
+    activity(e) {
+      const ev = String(e.event || e.type || '');
+      const tool = e.tool_call || e.toolCall || e.tool || e.function_call || e.functionCall || null;
+      const name = tool?.name || e.tool_name || e.toolName || (/tool|function/i.test(ev) ? e.name : null);
+      if (name) return describeTool(name, tool?.args || tool?.arguments || tool?.input || e.args || e.arguments || e.input || e.parameters);
+      if (/result|done|complete/i.test(ev)) return { text: 'finishing' };
+      if (/thought|thinking|reason/i.test(ev)) return { text: 'thinking' };
+      if (/message|content|text|delta|response/i.test(ev)) return { text: 'writing' };
+      return null;
     },
     parse(stdout) {
       const ev = jsonLines(stdout);
@@ -850,22 +911,77 @@ process.on('SIGTERM', shutdown);
 process.on('SIGHUP', shutdown); // Windows: the console window is closed (Windows ends the process ~10 s later)
 process.on('SIGBREAK', shutdown); // Windows: Ctrl+Break
 
+// ---------- shell access ----------
+// A box can allow shell commands and file writes in ONE folder of the workspace (data/workspace/<folder>).
+// Claude: only the listed commands (Bash(<cmd>:*)) plus file tools. Codex: its workspace-write sandbox (writes only in
+// that folder, network on; it has no per-command list). Gemini: agy skips its permission checks, so it is opt-in in config.json.
+function shellAccess(shell) {
+  if (!shell || !shell.folder) return null;
+  const rel = String(shell.folder).replace(/\\/g, '/').replace(/^\/*workspace\//i, '').split('/').map((x) => x.trim()).filter((x) => x && x !== '.' && x !== '..').map(safeId).join(path.sep);
+  if (!rel) return null;
+  const dir = path.join(WORK, rel);
+  if (!dir.startsWith(WORK + path.sep)) return null;
+  fs.mkdirSync(dir, { recursive: true });
+  const commands = [...new Set(String(shell.commands || '').split(/[\s,]+/).map((c) => c.trim()).filter((c) => /^[\w.+-]+$/.test(c)))].slice(0, 40);
+  return { dir, commands }; // no commands listed: every command except SHELL_BLOCKED
+}
+// Destructive commands refused to Claude boxes (Claude Code's deny rules win over its allow rules).
+// A guardrail, not a wall: a script or another program can still delete files. Codex and agy only get told.
+const SHELL_BLOCKED = ['rm', 'rmdir', 'del', 'erase', 'rd', 'Remove-Item', 'ri', 'format', 'mkfs', 'dd', 'diskpart', 'shutdown', 'reboot', 'poweroff', 'halt',
+  'sudo', 'su', 'runas', 'reg', 'bcdedit', 'vssadmin', 'cipher', 'takeown', 'icacls', 'chown', 'shred', 'wipe',
+  'git push --force', 'git push -f', 'git clean', 'git reset --hard', 'wsl --unregister', 'wsl --shutdown'];
+
 // ---------- run one agent call ----------
-async function runAgent({ provider, model, effort, prompt, dirs, images, browser, session }, setChild) {
+async function runAgent({ provider, model, effort, prompt, dirs, images, browser, session, shell, onActivity }, setChild) {
   const p = cfg.providers[provider];
   if (!p) return { error: `Unknown provider ${provider}` };
   if (provider === 'mock') return runMock(prompt);
   const exe = resolved[provider] || (resolved[provider] = await resolveCommand(provider));
   if (!exe) return { error: `${p.label} CLI not found. ${INSTALL_HINT[provider] || ''}`, notRun: true };
-  try { return await runAgentWith(p, impl0(provider), exe, { provider, model, effort, prompt, dirs, images, browser, session }, setChild); }
+  try { return await runAgentWith(p, impl0(provider), exe, { provider, model, effort, prompt, dirs, images, browser, session, shell, onActivity }, setChild); }
   catch (e) { return { error: e.message, notRun: true }; }
 }
 const impl0 = (provider) => PROVIDERS[provider];
-async function runAgentWith(p, impl, exe, { provider, model, effort, prompt, dirs, images, browser, session }, setChild) {
+async function runAgentWith(p, impl, exe, { provider, model, effort, prompt, dirs, images, browser, session, shell, onActivity }, setChild) {
+  // live activity: the current step, when it began, when the CLI last said anything, and whether it is an outside command
+  const act = { step: 'starting', stepAt: Date.now(), lastAt: Date.now(), tool: false };
+  let lineBuf = '', lastEmit = 0, emitTimer = null;
+  const emitAct = () => {
+    if (!onActivity) return;
+    const wait = 1000 - (Date.now() - lastEmit);
+    if (wait > 0) { if (!emitTimer) emitTimer = setTimeout(() => { emitTimer = null; emitAct(); }, wait); return; }
+    lastEmit = Date.now();
+    try { onActivity({ ...act }); } catch {}
+  };
+  const onStdout = (d) => {
+    act.lastAt = Date.now();
+    lineBuf += d;
+    let k;
+    while ((k = lineBuf.indexOf('\n')) >= 0) {
+      const line = lineBuf.slice(0, k).trim(); lineBuf = lineBuf.slice(k + 1);
+      if (!line.startsWith('{') || !impl.activity) continue;
+      let a = null;
+      try { a = impl.activity(JSON.parse(line)); } catch {}
+      if (a?.text && (a.text !== act.step || !!a.tool !== act.tool)) { act.step = a.text; act.stepAt = Date.now(); act.tool = !!a.tool; }
+    }
+    if (lineBuf.length > 4e6) lineBuf = '';
+    emitAct();
+  };
+  const onStderr = () => { act.lastAt = Date.now(); emitAct(); };
   const outFile = path.join(os.tmpdir(), `agentco-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
   const okPath = (x) => typeof x === 'string' && path.isAbsolute(x) && fs.existsSync(x);
   // web browser for this box
   let tools = [], cwd = WORK, release = null;
+  const allowed = []; // Claude: tools it may use without asking
+  // shell and file writes, only in one folder of the workspace, when the box allows it
+  const sh = shellAccess(shell);
+  if (sh) {
+    if (provider === 'claude') {
+      allowed.push('Read', 'Glob', 'Grep', 'Edit', 'Write', 'MultiEdit', ...(sh.commands.length ? sh.commands.map((c) => `Bash(${c}:*)`) : ['Bash']));
+      tools.push('--disallowedTools', SHELL_BLOCKED.map((c) => `Bash(${c}:*)`).join(','));
+    }
+    else if (provider === 'gemini' && !p.shellSkipPermissions) return { error: 'Shell access for Gemini boxes needs "shellSkipPermissions": true under gemini in config.json (agy has no per-command allow list).', notRun: true };
+  }
   if (browser?.mode === 'own' && browser.box) {
     const prep = await prepareBrowser(String(browser.box), browser.label);
     release = prep.release;
@@ -873,7 +989,7 @@ async function runAgentWith(p, impl, exe, { provider, model, effort, prompt, dir
     if (provider === 'claude') {
       const f = path.join(BROWSERS, `${id}.claude-mcp.json`);
       fs.writeFileSync(f, JSON.stringify({ mcpServers: { browser: srv } }, null, 1));
-      tools = ['--mcp-config', f, '--allowedTools', 'mcp__browser'];
+      tools = ['--mcp-config', f]; allowed.push('mcp__browser');
     } else if (provider === 'codex') {
       const lit = (x) => `'${String(x).replace(/'/g, '')}'`; // TOML literal strings: no escaping needed for Windows paths
       tools = ['-c', `mcp_servers.agentco_browser.command=${lit(srv.command)}`, '-c', `mcp_servers.agentco_browser.args=[${srv.args.map(lit).join(',')}]`,
@@ -885,14 +1001,20 @@ async function runAgentWith(p, impl, exe, { provider, model, effort, prompt, dir
       if (p.browserSkipPermissions) tools = ['--dangerously-skip-permissions'];
     }
   }
+  if (sh) {
+    if (provider === 'claude') cwd = sh.dir;
+    else if (provider === 'gemini') { if (!tools.includes('--dangerously-skip-permissions')) tools.push('--dangerously-skip-permissions'); } // keeps its own folder (its browser config lives there); the shell folder comes with --add-dir
+    else cwd = sh.dir; // codex: -C and the workspace-write sandbox (see its build)
+  }
+  if (allowed.length) tools.push('--allowedTools', allowed.join(','));
   const { args, input } = impl.build({
     model: model || p.defaultModel || '', effort: effort || p.defaultEffort || '', prompt, outFile, exe,
-    dirs: [...new Set((dirs || []).filter(okPath))].slice(0, 10), images: [...new Set((images || []).filter(okPath))].slice(0, 6), tools,
+    dirs: [...new Set([...(dirs || []).filter(okPath), ...(sh && provider !== 'codex' ? [sh.dir] : [])])].slice(0, 11), shellDir: sh?.dir || '', images: [...new Set((images || []).filter(okPath))].slice(0, 6), tools,
     session: session ? String(session).replace(/[^\w.:-]/g, '') : '',
   });
   let r;
-  try { r = await runProcess(exe, [...args, ...(p.extraArgs || [])], { input, onSpawn: setChild, cwd }); }
-  finally { release?.(); }
+  try { r = await runProcess(exe, [...args, ...(p.extraArgs || [])], { input, onSpawn: setChild, cwd, onStdout, onStderr }); }
+  finally { release?.(); clearTimeout(emitTimer); }
   const parsed = impl.parse(r.stdout, outFile);
   fs.unlink(outFile, () => {});
   if (!parsed.text && !parsed.error) {
@@ -1222,7 +1344,7 @@ function runtimeFor(c) {
       if (!r.notRun) record(params.provider, r, Date.now() - t0);
       return r;
     },
-    withSlot, killTree, fileInfo, dataDir: companyPath(c.id), companyDir: COMPANY, companyId: c.id,
+    withSlot, killTree, fileInfo, dataDir: companyPath(c.id), companyDir: COMPANY, companyId: c.id, workDir: WORK,
     saveRun: (run) => saveRun({ ...run, companyId: c.id, companyName: c.name }),
     defaults: { maxTurns: Number(cfg.maxTurnsPerAgent) || 0 },
     browserKey: (boxId) => browserKey(c.id, boxId),
@@ -1286,26 +1408,7 @@ function readBody(req, limit = 4 << 20) {
   });
 }
 
-// Only the app's own page may use it. The server listens on localhost only, but any web page open in your browser
-// (or in an agent's browser) can still send requests to localhost, and a site whose name is made to point at
-// 127.0.0.1 (DNS rebinding) can even read the answers. So a request must be addressed to localhost by name or
-// address (Host), and a request sent by a web page must come from the app's own page (Origin). Scripts and tools
-// on this PC that send no Origin are let through.
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'].map((h) => `${h}:${PORT}`));
-const LOCAL_ORIGINS = new Set([...LOCAL_HOSTS].map((h) => `http://${h}`));
-function foreignRequest(req) {
-  if (!LOCAL_HOSTS.has(String(req.headers.host || '').toLowerCase())) return 'it is not addressed to localhost';
-  const origin = req.headers.origin;
-  if (origin !== undefined && !LOCAL_ORIGINS.has(String(origin).toLowerCase())) return `it comes from another page (${String(origin).slice(0, 100)})`;
-  return null;
-}
-let lastRefusal = 0;
 const server = http.createServer(async (req, res) => {
-  const refused = foreignRequest(req);
-  if (refused) {
-    if (Date.now() - lastRefusal > 60000) { lastRefusal = Date.now(); console.log(`  Refused a request: ${refused}. Open the app at http://localhost:${PORT}`); }
-    return send(res, 403, { error: `Refused: ${refused}. Open the app at http://localhost:${PORT}` });
-  }
   const url = new URL(req.url, 'http://localhost');
   try {
     if (url.pathname === '/api/health') return send(res, 200, { platform: process.platform, providers: await health() });
@@ -1425,6 +1528,7 @@ const server = http.createServer(async (req, res) => {
           else if (action === 'stop') await c.rt.stop();
           else if (action === 'message') c.rt.message({ to: body.to, text: body.text, ...g });
           else if (action === 'wake') c.rt.wake({ id: body.id, ...g });
+          else if (action === 'restart') c.rt.restart({ id: body.id, ...g });
           else if (action === 'forget') c.rt.forget(body.id);
           else if (action === 'reset') c.rt.reset();
           else return send(res, 404, { error: 'unknown action' });

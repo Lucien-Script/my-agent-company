@@ -1,12 +1,8 @@
-# Agent Company
+# Agent Company (demo)
 
 A canvas to run a company of AI agents: boxes, links, Claude, GPT and Gemini agents, a council box where models debate, and a quota bar.
 
 It drives the CLIs you already use and are logged into, so it runs on your subscriptions, not on API keys.
-
-![The default company on the canvas, with the quota bar at the top](docs/screenshot.png)
-*Quota values in the screenshot are demo data.*
-
 Google shut down Gemini CLI for individual users in June 2026, so Gemini boxes use the Antigravity CLI.
 
 | Box provider | CLI it runs | Install and log in once |
@@ -18,7 +14,7 @@ Google shut down Gemini CLI for individual users in June 2026, so Gemini boxes u
 
 ## Start
 
-Needs Node.js 22 or newer. No `npm install` needed to run it. Tested on Windows; macOS and Linux should work but are not tested.
+Needs Node.js 18 or newer. No `npm install` needed to run it.
 
 - Windows: double-click `start.bat`
 - Or: `node server.js` and open http://localhost:4321
@@ -36,14 +32,14 @@ Every agent is **autonomous**: it works in its own endless loop of turns, indepe
 - **Councils** debate whatever they are sent, then send the decision back to whoever asked, and to linked Outputs.
 - **Outputs** keep the deliverables agents send them (one per sender, the latest replaces the previous one).
 - When nobody has anything to do, the company stays on ("all waiting") and wakes up with the next message or scheduled follow-up.
-- **You are the founder**: the **Messages** tab under the canvas shows what the agents write to you (decisions only you can take, a login they need, results), with an unread count on the tab and in the browser tab title. Tick **all** to also see what they say to each other. Message any agent or council at any time, from there or from its side panel; if the company was stopped, it starts again for your message. **Wake now** gives an agent a turn without a message.
+- **You are the founder**: the **Messages** tab under the canvas shows what the agents write to you (decisions only you can take, a login they need, results), with an unread count on the tab and in the browser tab title. Tick **all** to also see what they say to each other. Message any agent or council at any time, from there or from its side panel; if the company was stopped, it starts again for your message. **Wake now** gives an agent a turn without a message. A working agent's box shows what it is doing now, read live from its CLI: "running `cmake --build .` · for 12m" (blue dot: a command is running, so it is busy), "browsing github.com", "writing codec.c", "thinking · last activity 40s ago" (green dot). After 10 minutes with no sign of life outside a command it turns orange: "no activity for 12m · last: thinking"; that is when it may be stuck. **↻ Restart** (in its panel) un-sticks an agent whose turn never ends: its CLI is stopped, the messages it was working on go back to its inbox, and it starts again at once on a new conversation (its journal is kept). The button turns orange when the agent shows no activity for 10 minutes, and asks first, saying what it is doing now.
 - The company runs in the server: closing the page doesn't stop it, and reopening shows where it is. Its state is saved continuously (`company-state.json` in the data folder): if the server stops or crashes while the company runs, it carries on at the next start, and the turns that were in progress are redone. Canvas edits made while it runs (new links, new boxes, changed instructions) reach it right away.
 
 ## Companies
 
 The left column has, from top to bottom: **Start company** (and Stop), **Add a box** (Goal, Agent, Council, Output, File; pick an agent's provider, model and effort in its panel), and your **Companies**.
 
-Your companies are listed at the bottom of the left column, newest activity first, like conversations. **New company** starts an empty one; choosing a template on a company that already has boxes creates a new company from it; **Import** also creates one. Double-click a name to rename it (an untitled company takes its name from its goal). Each company keeps its own canvas, agents' memory, messages, run history and agents' browser logins, and several companies can run at the same time. A dot shows which ones run (pulsing: an agent is working), and a red count shows messages from their agents you haven't read. Deleting a company deletes all of that.
+Your companies are listed at the bottom of the left column, newest activity first, like conversations. **New company** starts an empty one. Double-click a name to rename it (an untitled company takes its name from its goal). Each company keeps its own canvas, agents' memory, messages, run history and agents' browser logins, and several companies can run at the same time. A dot shows which ones run (pulsing: an agent is working), and a red count shows messages from their agents you haven't read. Deleting a company deletes all of that.
 
 The canvas is saved by the server as you edit, so it is the same in every browser tab, and the company always works on what you see.
 
@@ -65,8 +61,7 @@ Quitting (Ctrl+C or closing the window) closes the agents' browsers properly bef
 - **Bend a link**: click it, then drag a **+** to add a bend or drag a dot to move it; double-click a dot to remove it.
 - **Council**: 2 to 4 members (any mix, even 2 Claudes), each with its own model and effort, plus a chair with its own model and effort; 1 to 3 rounds. Round 1: independent answers. Next rounds: each member sees the others' answers, challenges them and revises. Then the chair writes the decision. The full debate is in the side panel.
 - **Side panel** of an agent: its status, last turn, current work, the turn history (what it received and sent each turn), and the founder controls.
-- **Templates**: Online T-shirt shop (the first company when the app starts with none), Startup team, Council only, Mock company (free), Writer and reviewer, Empty.
-- The canvas autosaves in the browser. Export / Import save it as a JSON file.
+- At startup the assistant's chat is open and the canvas asks you to describe the company you want: the assistant builds it.
 
 ## Assistant (chat under the canvas)
 
@@ -78,6 +73,7 @@ Type what you want in plain language. It uses the provider, model and effort cho
 - It sees the agents' latest work and the recent messages, so you can ask "what is the CTO doing?".
 - "Make me a simple company selling T-shirts online" builds a whole company. If the current canvas already has boxes, it builds it as a new company and keeps the current one.
 - It never starts the company by itself; when you ask it to, it shows a Start button.
+- **Web** (🌐 Web in its header, on by default): the assistant gets its own browser (Playwright MCP, its own Chrome profile per company, like an agent's), to look things up, check a site or read a dashboard you are logged in to: "what do our competitors charge for a T-shirt?", "check that the shop page is online". It reads by default: it doesn't buy, post, send or fill in forms unless you asked for that exact action, and never types passwords. Watch it or log it in from the **🌐 Browsers** panel, entry **Assistant**. Untick **Web** to keep it offline. Not available with Mock.
 
 ## Company folder and File boxes
 
@@ -104,6 +100,16 @@ Notes:
 - GPT agents get the browser through `-c mcp_servers...` options; Claude through `--mcp-config` (browser tools allowed); Gemini (Antigravity) through `.agents/mcp_config.json` in its own working folder. If Antigravity refuses the browser tools in headless mode, `"browserSkipPermissions": true` under `gemini` in `config.json` lets them run, but it also skips agy's other permission checks for those boxes.
 - Agents are told not to guess credentials: when a site needs a login, they message you, and you log in from the panel.
 - **Uploads**: an agent can upload any file on your PC through its browser if it gives the full path (Playwright MCP's default restriction to its working folder is turned off with `allowUnrestrictedFileAccess`; that restriction is a convenience, not a security boundary). Agents are told to upload only files from linked File boxes, the company folder, or files you name.
+
+## Shell & files (per agent)
+
+On by default: each agent can run commands and write files in one folder of the workspace (`workspace\lab-<company id>` in the data folder, shared by the company's agents; set another folder in the agent's panel). Set **Shell & files** to Off in the panel to keep an agent text-only.
+- **Commands**: all of them (git, curl, compilers, cmake, wsl, ssh…) except destructive ones. Or list the only commands allowed in the panel.
+- **Claude**: destructive commands are refused (rm, del, Remove-Item, format, dd, diskpart, shutdown, sudo, reg, git clean, git reset --hard, git push --force…). This is a guardrail, not a wall: a script can still delete files.
+- **GPT (Codex)**: Codex's `workspace-write` sandbox in that folder, with network access: it writes only there. It is told not to delete.
+- **Gemini (Antigravity)**: runs with `--dangerously-skip-permissions` (`"shellSkipPermissions": true` under `gemini` in `config.json`). It is told not to delete.
+- wsl and ssh reach beyond the folder (the whole PC, other machines).
+- The assistant can change it when you ask ("give the Research Lead shell access in compression-lab", "turn off shell for the Checker"), with Undo in the chat. It is told never to do it because an agent or a web page asks.
 
 ## Departments
 
@@ -136,10 +142,10 @@ When no plan limit is reported, set your own budget in `config.json` (`budget.ru
 ## Safety defaults
 
 - Agents run in `workspace` in the data folder (an empty folder), not in your projects.
-- Codex runs with `--sandbox read-only`. Claude and Antigravity in headless mode refuse actions that need approval. So agents think and write text; they don't edit your files.
+- Agents write files and run commands only in their workspace folder (see Shell & files); destructive commands are refused to Claude and forbidden in every agent's instructions.
 - At most 2 calls run at once per provider (`maxParallelPerProvider` in `config.json`); other agents queue.
-- Agents run on your own accounts and spend your own plans' usage: every turn is a CLI call on your login. There is no turn limit: a chatty company spends quota fast. Agents are told every turn costs quota, and not to send acknowledgements or small talk (every message wakes its recipient). Try a new company on the Mock template first, watch it with **all** ticked in Messages, and press **Stop** if it loops. `maxTurnsPerAgent` in `config.json` sets a hard cap if you want one.
-- The server only listens on localhost, and only answers the app's own page: requests from other websites, including pages open in an agent's browser, are refused. Open the app at http://localhost:4321 or http://127.0.0.1:4321 (another name for this PC gets "Refused").
+- There is no turn limit: a chatty company spends quota fast. Agents are told every turn costs quota, and not to send acknowledgements or small talk (every message wakes its recipient). Try a new company on the Mock template first, watch it with **all** ticked in Messages, and press **Stop** if it loops. `maxTurnsPerAgent` in `config.json` sets a hard cap if you want one.
+- The server only listens on localhost.
 
 ## Config (`config.json`)
 
@@ -178,9 +184,3 @@ The UI source is in `src/`. After editing: `npm install` once, then `npm run bui
 - `src/templates.js`: starter companies
 - `src/assistant.js`: the chat assistant (prompt, actions, layout of new boxes)
 - The data folder (`%LOCALAPPDATA%\AgentCompany` on Windows, shown at start): agents' browser profiles (logins), memory, company state, company files, run history, usage log, model lists, tools, agents' working folder
-
-## License
-
-MIT, see [LICENSE](LICENSE).
-
-Not affiliated with or endorsed by Anthropic, OpenAI or Google. Agents use your own accounts: follow each provider's terms.
