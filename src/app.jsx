@@ -107,30 +107,82 @@ function Card({ id, color, kicker, title, sub, selected, children, target = true
   );
 }
 
+// Agents and councils are drawn as people: an avatar in the provider's colour, the name and role under it.
+const AVATAR = 68, MINI = 46, OVERLAP = 14;
+const PRESENCE = { working: 'busy', queued: 'busy', continuing: 'busy', waiting: 'away', sleeping: 'away', resting: 'warn', limit: 'warn', error: 'err', done: 'ok', stopped: 'off' };
+function Avatar({ color, size = AVATAR, presence, chair, title }) {
+  return (
+    <div className="avatar" style={{ '--c': color, width: size, height: size }} title={title}>
+      <div className="face">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="24.5" r="11.5" /><path d="M9 62c0-14 10.3-23 23-23s23 9 23 23z" /></svg>
+      </div>
+      {presence && <span className={`presence pr-${presence}`} />}
+      {chair && <span className="chair-mark" title="Chair: writes the decision">★</span>}
+    </div>
+  );
+}
+function Person({ id, color, avatar, anchor, meta, name, role, selected, warn, children }) {
+  const { run } = useContext(RunCtx);
+  const s = run[id];
+  return (
+    <div className={`person ${selected ? 'sel' : ''} ${s?.status ? 'is-' + s.status : ''}`} style={{ '--c': color }}>
+      <Handle type="target" position={Position.Left} style={{ left: `calc(50% - ${anchor.half}px)`, top: anchor.cy }} />
+      {avatar}
+      <div className="p-name">{name}</div>
+      {role && <div className="p-role">{role}</div>}
+      {meta && <div className="p-meta">{meta}</div>}
+      <StatusPill s={s} />
+      <Activity s={s} />
+      {warn && <div className="card-warn">⚠ {warn}</div>}
+      {children}
+      {s?.pending > 0 && <div className="card-inbox">✉ {s.pending} new message{s.pending > 1 ? 's' : ''}</div>}
+      {s?.error && s.status === 'error' && <div className="card-err">{s.error.slice(0, 180)}</div>}
+      {s?.status !== 'error' && (s?.summary || s?.output) && (
+        <div className="bubble"><div className="bubble-text">{s.summary ? <b>{s.summary.slice(0, 120)}</b> : null}{s.summary && s.output ? '\n' : ''}{(s.output || '').slice(0, 160)}{(s.output || '').length > 160 ? '…' : ''}</div></div>
+      )}
+      <Handle type="source" position={Position.Right} style={{ right: `calc(50% - ${anchor.half}px)`, top: anchor.cy }} />
+    </div>
+  );
+}
+// where links meet a person: the sides of its avatar (or of the council's group of avatars)
+const faceOf = (type, members) => (type === 'council'
+  ? { half: (Math.max(1, members || 1) * MINI - (Math.max(1, members || 1) - 1) * OVERLAP) / 2 + 1, cy: MINI / 2 }
+  : { half: AVATAR / 2 + 1, cy: AVATAR / 2 });
+
 function GoalNode({ id, data, selected }) {
   const t = data.text || '';
   return <Card id={id} color={TYPE_COLOR.goal} kicker="GOAL" title={data.title || 'Goal'} sub={t.slice(0, 140) + (t.length > 140 ? '…' : '')} selected={selected} preview={false} />;
 }
 function AgentNode({ id, data, selected }) {
-  const { health } = useContext(RunCtx);
+  const { health, run } = useContext(RunCtx);
   const p = PROVIDERS[data.provider] || PROVIDERS.mock;
   const missing = health[data.provider] && !health[data.provider].found;
   const bm = browserMode(data);
   const kick = [p.label.toUpperCase(), data.model, data.effort, bm === 'own' ? '🌐' : null].filter(Boolean).join(' · ');
-  return <Card id={id} color={p.color} kicker={kick} title={data.name || 'Agent'} sub={data.role} selected={selected} warn={missing ? `${p.label} CLI not found` : null} />;
+  return <Person id={id} color={p.color} anchor={faceOf('agent')} avatar={<Avatar color={p.color} presence={PRESENCE[run[id]?.status]} title={p.label} />} meta={kick}
+    name={data.name || 'Agent'} role={data.role} selected={selected} warn={missing ? `${p.label} CLI not found` : null} />;
 }
 function CouncilNode({ id, data, selected }) {
-  const { health } = useContext(RunCtx);
+  const { health, run } = useContext(RunCtx);
   const members = data.members || [];
   const missing = [...new Set([...members, data.chairman])].filter((m) => health[m] && !health[m].found);
+  const chair = members.indexOf(data.chairman || members[0]);
+  const group = (
+    <div className="group" style={{ '--ov': `${OVERLAP}px` }}>
+      {(members.length ? members : ['mock']).map((m, i) => (
+        <Avatar key={i} color={PROVIDERS[m]?.color || '#888'} size={MINI} chair={i === chair} title={[providerLabel(m), data.models?.[i]].filter(Boolean).join(' · ')}
+          presence={i === (chair < 0 ? 0 : chair) ? PRESENCE[run[id]?.status] : null} />
+      ))}
+    </div>
+  );
   return (
-    <Card id={id} color={TYPE_COLOR.council} kicker={`COUNCIL · ${data.rounds || 1} ROUND${(data.rounds || 1) > 1 ? 'S' : ''}`} title={data.name || 'Council'} selected={selected}
+    <Person id={id} color={TYPE_COLOR.council} anchor={faceOf('council', members.length)} avatar={group} meta={`COUNCIL · ${data.rounds || 1} ROUND${(data.rounds || 1) > 1 ? 'S' : ''}`} name={data.name || 'Council'} selected={selected}
       warn={missing.length ? `CLI not found: ${missing.map(providerLabel).join(', ')}` : null}>
       <div className="chips">
         {members.map((m, i) => <span key={i} className="chip" style={{ '--c': PROVIDERS[m]?.color }}>{[providerLabel(m), data.models?.[i], data.efforts?.[i]].filter(Boolean).join(' · ')}</span>)}
         <span className="chip chair">chair: {providerLabel(data.chairman || members[0])}</span>
       </div>
-    </Card>
+    </Person>
   );
 }
 function OutputNode({ id, data, selected }) {
@@ -165,8 +217,10 @@ function smoothPath(pts) {
 }
 // Links are two-way, so they are drawn between the nearest sides of the two boxes ("floating"), whatever dots were used.
 function rectOf(n) {
-  const p = n.internals.positionAbsolute, w = n.measured?.width || 250, h = n.measured?.height || 120;
-  return { x: p.x, y: p.y, w, h, cx: p.x + w / 2, cy: p.y + h / 2 };
+  const p = n.internals.positionAbsolute, w = n.measured?.width || 220, h = n.measured?.height || 120;
+  const r = { x: p.x, y: p.y, w, h, cx: p.x + w / 2, cy: p.y + h / 2 };
+  if (n.type === 'agent' || n.type === 'council') { const f = faceOf(n.type, n.data?.members?.length); r.face = { half: f.half, cy: p.y + f.cy }; }
+  return r;
 }
 function borderPoint(r, toward) {
   const dx = toward.x - r.cx, dy = toward.y - r.cy;
@@ -174,6 +228,10 @@ function borderPoint(r, toward) {
   const t = Math.min(dx ? (r.w / 2) / Math.abs(dx) : Infinity, dy ? (r.h / 2) / Math.abs(dy) : Infinity);
   const x = r.cx + dx * t, y = r.cy + dy * t;
   const pos = Math.abs(x - r.x) < 1 ? Position.Left : Math.abs(x - r.x - r.w) < 1 ? Position.Right : Math.abs(y - r.y) < 1 ? Position.Top : Position.Bottom;
+  if (r.face) { // a person: sides and top of the avatar, bottom under the name
+    if (pos === Position.Left || pos === Position.Right) return { x: r.cx + (pos === Position.Left ? -1 : 1) * r.face.half, y: r.face.cy, pos };
+    return { x: r.cx, y: pos === Position.Top ? r.y : r.y + r.h, pos };
+  }
   return { x, y, pos };
 }
 const NORMAL = { [Position.Left]: [-1, 0], [Position.Right]: [1, 0], [Position.Top]: [0, -1], [Position.Bottom]: [0, 1] };
@@ -1269,7 +1327,16 @@ function Flow() {
       : type === 'file' ? { name: '', file: '' }
       : { name: 'Output' };
     if (type === 'file') refreshFiles();
-    setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), { id, type, data, selected: true, position: { x: c.x - 125 + Math.random() * 60, y: c.y - 50 + Math.random() * 60 } }]);
+    setNodes((ns) => {
+      // people have no box behind them: put the new one in a free spot near the centre so it never lands on someone
+      const free = (x, y) => !ns.some((n) => {
+        const w = n.measured?.width || 220, h = n.measured?.height || 140;
+        return x < n.position.x + w + 24 && x + 230 > n.position.x - 24 && y < n.position.y + h + 24 && y + 150 > n.position.y - 24;
+      });
+      let pos = { x: c.x - 110, y: c.y - 60 };
+      for (let i = 0; i < 80 && !free(pos.x, pos.y); i++) pos = { x: c.x - 110 + Math.cos(i * 0.9) * (80 + i * 16), y: c.y - 60 + Math.sin(i * 0.9) * (80 + i * 16) };
+      return [...ns.map((n) => ({ ...n, selected: false })), { id, type, data, selected: true, position: { x: Math.round(pos.x), y: Math.round(pos.y) } }];
+    });
     setSelectedId(id);
   };
   const updateEdge = useCallback((id, patch) => setEdges((es) => es.map((e) => (e.id === id ? { ...e, data: { ...(e.data || {}), ...patch } } : e))), [setEdges]);
@@ -1335,7 +1402,7 @@ function Flow() {
     nodes.forEach((n) => {
       const d = n.data?.department?.trim();
       if (!d) return;
-      const w = n.measured?.width || 250, h = n.measured?.height || 120;
+      const w = n.measured?.width || 220, h = n.measured?.height || 120;
       const b = (g[d] ||= { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity, count: 0 });
       b.x1 = Math.min(b.x1, n.position.x); b.y1 = Math.min(b.y1, n.position.y);
       b.x2 = Math.max(b.x2, n.position.x + w); b.y2 = Math.max(b.y2, n.position.y + h); b.count++;
@@ -1399,13 +1466,13 @@ function Flow() {
   useEffect(() => {
     if (companyId && dockShowsInbox && lastFounderId > (seen[companyId] || 0)) setSettings((x) => ({ ...x, seen: { ...(x.seen || {}), [companyId]: lastFounderId } }));
   }, [dockShowsInbox, lastFounderId, companyId, messagesOf]);
-  useEffect(() => { document.title = `${totalUnread ? `(${totalUnread}) ` : ''}${current?.name ? `${current.name} · ` : ''}Agent Company`; }, [totalUnread, current?.name]);
+  useEffect(() => { document.title = `${totalUnread ? `(${totalUnread}) ` : ''}${current?.name ? `${current.name} · ` : ''}My agent company`; }, [totalUnread, current?.name]);
 
   return (
     <RunCtx.Provider value={{ run, health, catalog, modelsBusy, refreshModels: () => loadModels(true), updateEdge, files, filesFolder, refreshFiles, departments }}>
       <div className="app">
         <header className="top">
-          <div className="brand" title={current?.name || ''}><span className="logo">◆</span><span className="brand-name">{current?.name || 'Agent Company'}</span></div>
+          <div className="brand" title={current?.name || ''}><span className="logo">◆</span><span className="brand-name">{current?.name || 'My agent company'}</span></div>
           <button onClick={resetOutputs} disabled={running} title="Clear the boxes' work and the messages (agents keep their memory)"><span className="wide">Clear outputs</span><span className="narrow">Clear</span></button>
           <button onClick={() => setSettings((x) => ({ ...x, browserOpen: !x.browserOpen }))} title="The agents' browsers">🌐<span className="wide"> Browsers</span></button>
           <div className="spacer" />
@@ -1422,8 +1489,8 @@ function Flow() {
             </div>
             <div className="pal-title">Add a box</div>
             <button onClick={() => addNode('goal')}><i style={{ background: TYPE_COLOR.goal }} />Goal</button>
-            <button onClick={() => addNode('agent', 'claude')} title="An agent on Claude: change its provider (GPT, Gemini…) in its panel"><i style={{ background: `linear-gradient(135deg, ${PROVIDERS.claude.color} 33%, ${PROVIDERS.codex.color} 33% 66%, ${PROVIDERS.gemini.color} 66%)` }} />Agent</button>
-            <button onClick={() => addNode('council')}><i style={{ background: TYPE_COLOR.council }} />Council</button>
+            <button onClick={() => addNode('agent', 'claude')} title="An agent on Claude: change its provider (GPT, Gemini…) in its panel"><i className="round" style={{ background: `linear-gradient(135deg, ${PROVIDERS.claude.color} 33%, ${PROVIDERS.codex.color} 33% 66%, ${PROVIDERS.gemini.color} 66%)` }} />Agent</button>
+            <button onClick={() => addNode('council')}><i className="round" style={{ background: TYPE_COLOR.council }} />Council</button>
             <button onClick={() => addNode('result')}><i style={{ background: TYPE_COLOR.result }} />Output</button>
             <button onClick={() => addNode('file')}><i style={{ background: TYPE_COLOR.file }} />File</button>
             <CompanyList list={list} currentId={companyId} unreadOf={unreadOf} onSelect={openCompany} onNew={() => newCompany()}

@@ -1,5 +1,5 @@
 {
-  "name": "agent-company",
+  "name": "my-agent-company",
   "version": "1.0.0",
   "private": true,
   "description": "Canvas to run a company of Claude, GPT (Codex) and Gemini agents",

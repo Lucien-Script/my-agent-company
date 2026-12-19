@@ -67,7 +67,7 @@ function historyLines(history) {
 }
 
 export function buildPrompt({ message, history, nodes, edges, run, runs, files, quotas, extra, messages, companyStatus, web }) {
-  return `You are the assistant inside "Agent Company", an app where the user (the founder) builds a company made of AI agents on a canvas of boxes and links, and runs it. You can change the canvas and answer questions about the company.
+  return `You are the assistant inside "My agent company", an app where the user (the founder) builds a company made of AI agents on a canvas of boxes and links, and runs it. You can change the canvas and answer questions about the company.
 Now: ${new Date().toString()}
 
 ## How the company works

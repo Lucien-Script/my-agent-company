@@ -1,4 +1,4 @@
-# Agent Company (demo)
+# My agent company (demo)
 
 A canvas to run a company of AI agents: boxes, links, Claude, GPT and Gemini agents, a council box where models debate, and a quota bar.
 

@@ -1,4 +1,4 @@
-// Agent Company, local server. Zero dependencies: `node server.js`
+// My agent company, local server. Zero dependencies: `node server.js`
 // Runs your installed CLIs (Claude Code, Codex, Antigravity CLI for Gemini) and serves the canvas.
 
 const http = require('http');
@@ -619,7 +619,7 @@ async function launchBrowser(id, { headless = true, label = '', urls = [], port 
   if (!exe) throw new Error('No Chrome or Edge found. Set "browserPath" in config.json.');
   port = port || await freePort();
   const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${profileDir(id)}`, '--no-first-run', '--no-default-browser-check',
-    '--window-size=1280,860', ...(headless ? ['--headless=new'] : [`--window-name=${label ? `${label}'s browser` : 'Agent browser'} (Agent Company)`]),
+    '--window-size=1280,860', ...(headless ? ['--headless=new'] : [`--window-name=${label ? `${label}'s browser` : 'Agent browser'} (My agent company)`]),
     ...(IS_ROOT ? ['--no-sandbox'] : []), ...(urls.length ? urls : ['about:blank'])];
   const proc = spawn(exe, args, { stdio: 'ignore', windowsHide: headless });
   for (let i = 0; i < 60 && !(await portAlive(port)); i++) await sleep(150);
@@ -1098,7 +1098,7 @@ function codexModelList(exe) {
         }
       }
     });
-    send({ method: 'initialize', id: 0, params: { clientInfo: { name: 'agent-company', title: 'Agent Company', version: '0.3.0' } } });
+    send({ method: 'initialize', id: 0, params: { clientInfo: { name: 'agent-company', title: 'My agent company', version: '0.3.0' } } });
   });
 }
 async function discoverModels(id) {
@@ -1567,7 +1567,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '127.0.0.1', async () => {
-  console.log(`\n  Agent Company running at  http://localhost:${PORT}\n  Company files folder:     ${COMPANY}\n  Logins, memory, history:  ${DATA}\n`);
+  console.log(`\n  My agent company running at  http://localhost:${PORT}\n  Company files folder:     ${COMPANY}\n  Logins, memory, history:  ${DATA}\n`);
   const h = await health();
   for (const [id, v] of Object.entries(h)) {
     console.log(`  ${v.found ? '✔' : '✘'} ${v.label.padEnd(21)} ${v.path || 'not found'}`);
@@ -1587,6 +1587,6 @@ server.listen(PORT, '127.0.0.1', async () => {
   }
 });
 server.on('error', (e) => {
-  console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is busy: Agent Company may already be running at http://localhost:${PORT}` : e.message);
+  console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is busy: My agent company may already be running at http://localhost:${PORT}` : e.message);
   process.exit(1);
 });
