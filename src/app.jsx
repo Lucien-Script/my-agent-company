@@ -101,7 +101,7 @@ function Card({ id, color, kicker, title, sub, selected, children, target = true
       {children}
       {s?.pending > 0 && <div className="card-inbox">✉ {s.pending} new message{s.pending > 1 ? 's' : ''}</div>}
       {s?.error && s.status === 'error' && <div className="card-err">{s.error.slice(0, 180)}</div>}
-      {preview && s?.status !== 'error' && (s?.summary || s?.output) && <div className="card-out">{s.summary ? <b>{s.summary.slice(0, 120)}</b> : null}{s.summary && s.output ? '\n' : ''}{(s.output || '').slice(0, 160)}{(s.output || '').length > 160 ? '…' : ''}</div>}
+      {preview && s?.status !== 'error' && s?.output && <div className="card-out">{s.output.slice(0, 160)}{s.output.length > 160 ? '…' : ''}</div>}
       {source && <Handle type="source" position={Position.Right} />}
     </div>
   );
@@ -137,9 +137,6 @@ function Person({ id, color, avatar, anchor, meta, name, role, selected, warn, c
       {children}
       {s?.pending > 0 && <div className="card-inbox">✉ {s.pending} new message{s.pending > 1 ? 's' : ''}</div>}
       {s?.error && s.status === 'error' && <div className="card-err">{s.error.slice(0, 180)}</div>}
-      {s?.status !== 'error' && (s?.summary || s?.output) && (
-        <div className="bubble"><div className="bubble-text">{s.summary ? <b>{s.summary.slice(0, 120)}</b> : null}{s.summary && s.output ? '\n' : ''}{(s.output || '').slice(0, 160)}{(s.output || '').length > 160 ? '…' : ''}</div></div>
-      )}
       <Handle type="source" position={Position.Right} style={{ right: `calc(50% - ${anchor.half}px)`, top: anchor.cy }} />
     </div>
   );

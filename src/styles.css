@@ -334,7 +334,8 @@ button.warn-btn { border-color: #e0a43a; color: #f3c46b; }
 .p-role { color: var(--muted); font-size: 12px; line-height: 1.3; margin-top: 1px; max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .p-meta { margin-top: 3px; font-size: 9.5px; letter-spacing: .09em; font-weight: 700; color: var(--c); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .person .pill { margin-top: 5px; }
-.person .activity { max-width: 100%; justify-content: center; }
+.person .activity { max-width: 100%; justify-content: center; align-items: flex-start; white-space: normal; text-align: left; line-height: 1.35; }
+.person .act-dot { margin-top: 4px; }
 .person .chips { justify-content: center; }
 .bubble { position: relative; margin-top: 10px; width: 100%; background: #1b2029; border: 1px solid #2f3542; border-radius: 12px; box-shadow: 0 4px 14px rgba(0, 0, 0, .3); }
 .bubble::before { content: ''; position: absolute; top: -6px; left: 50%; width: 10px; height: 10px; background: #1b2029; border-left: 1px solid #2f3542; border-top: 1px solid #2f3542; transform: translateX(-50%) rotate(45deg); }
