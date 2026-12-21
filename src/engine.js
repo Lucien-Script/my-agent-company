@@ -43,6 +43,15 @@ export const api = {
   forget: (id, boxId) => req(`/api/companies/${id}/forget`, 'POST', { id: boxId }),
   restart: (id, boxId, graph) => req(`/api/companies/${id}/restart`, 'POST', { id: boxId, ...graph }),
   reset: (id) => req(`/api/companies/${id}/reset`, 'POST', {}),
+  workspace: (id, folder = '', dir = '') => {
+    const qs = new URLSearchParams();
+    if (folder) qs.set('folder', folder);
+    if (dir) qs.set('dir', dir);
+    const q = qs.toString();
+    return req(`/api/companies/${id}/workspace${q ? `?${q}` : ''}`);
+  },
+  workspaceOpen: (id, body) => req(`/api/companies/${id}/workspace/open`, 'POST', body),
 };
+export const workspaceFileUrl = (companyId, folder, relPath) => `/api/companies/${encodeURIComponent(companyId)}/workspace/raw/${encodeURIComponent(folder)}/${String(relPath || '').split('/').map(encodeURIComponent).join('/')}`;
 // Agents' browser profiles are per company (the first company keeps its old profile names)
 export const browserKey = (companyId, boxId) => (companyId === 'main' ? boxId : `${companyId}--${boxId}`);

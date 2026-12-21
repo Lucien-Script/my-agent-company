@@ -6,7 +6,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
-import { PROVIDERS, providerLabel, nodeLabel, browserMode, api, browserKey } from './engine.js';
+import { PROVIDERS, providerLabel, nodeLabel, browserMode, api, browserKey, workspaceFileUrl } from './engine.js';
 import { TEMPLATES } from './templates.js';
 const ARROW = { type: 'arrowclosed', width: 14, height: 14 };
 import { runAssistant, applyActions, ASSISTANT_BOX } from './assistant.js';
@@ -40,7 +40,7 @@ const strip = (n) => ({ id: n.id, type: n.type, position: n.position, data: n.da
 const stripE = (e) => ({ id: e.id, source: e.source, target: e.target, ...(e.data?.points?.length ? { data: { points: e.data.points } } : {}) });
 const graphOf = (nodes, edges) => ({ nodes: nodes.map(strip), edges: edges.map(stripE) });
 function loadInitial() {
-  const settings = { chat: { provider: 'claude', model: '', effort: '' }, chatOpen: true, chatHeight: 260, dockTab: 'messages', showAllMessages: false, seen: {}, historyOpen: true, currentCompany: '' };
+  const settings = { chat: { provider: 'claude', model: '', effort: '' }, chatOpen: true, chatHeight: 260, workspaceOpen: true, workspaceHeight: 220, dockTab: 'messages', showAllMessages: false, seen: {}, historyOpen: true, currentCompany: '' };
   try {
     const j = JSON.parse(localStorage.getItem(STORE));
     // before v1.0 the canvas lived in the browser: it becomes the first company
@@ -637,6 +637,243 @@ function FileFields({ d, set, bind }) {
   );
 }
 
+// ---------- workspace file tree (top of right pane) ----------
+const FILE_TONE = {
+  html: '#f59e0b', htm: '#f59e0b', css: '#60a5fa', svg: '#f472b6',
+  js: '#eab308', mjs: '#eab308', jsx: '#38bdf8', ts: '#38bdf8', tsx: '#38bdf8',
+  py: '#4ade80', go: '#22d3ee', rs: '#fb923c', c: '#94a3b8', h: '#94a3b8', cpp: '#94a3b8', java: '#f97316', sh: '#a3e635', ps1: '#60a5fa',
+  json: '#34d399', csv: '#34d399', tsv: '#34d399', yml: '#a78bfa', yaml: '#a78bfa', toml: '#a78bfa', xml: '#a78bfa', sql: '#38bdf8',
+  md: '#c084fc', markdown: '#c084fc', txt: '#9ca3af', log: '#9ca3af', pdf: '#f87171',
+  png: '#f472b6', jpg: '#f472b6', jpeg: '#f472b6', gif: '#f472b6', webp: '#f472b6', ico: '#f472b6',
+};
+function fileTone(name) {
+  const i = String(name || '').lastIndexOf('.');
+  return i > 0 ? (FILE_TONE[name.slice(i + 1).toLowerCase()] || '#8a92a0') : '#8a92a0';
+}
+function countFiles(entries) {
+  let n = 0;
+  for (const e of entries || []) {
+    if (e.type === 'file') n++;
+    else if (e.children) n += countFiles(e.children);
+  }
+  return n;
+}
+function filterTree(entries, q, lazyMap) {
+  if (!q) return entries;
+  const out = [];
+  for (const e of entries || []) {
+    const matchSelf = e.name.toLowerCase().includes(q);
+    if (e.type === 'file') {
+      if (matchSelf) out.push(e);
+    } else {
+      const kids = e.lazy ? (lazyMap[e.path] || []) : (e.children || []);
+      const filteredKids = filterTree(kids, q, lazyMap);
+      if (matchSelf || filteredKids.length) out.push({ ...e, lazy: e.lazy && !filteredKids.length && !lazyMap[e.path], children: matchSelf && !filteredKids.length ? kids : filteredKids });
+    }
+  }
+  return out;
+}
+function FolderSvg({ open }) {
+  return open ? (
+    <svg className="ws-ico" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M1.5 3.5A1.5 1.5 0 0 1 3 2h3.1l1.4 1.5H13A1.5 1.5 0 0 1 14.5 5v1H3.2L1.5 12.2V3.5zm.5 9.5 1.6-6h11.3l-1.5 5.6a1 1 0 0 1-1 .7H2.5a.6.6 0 0 1-.5-.3z" fill="currentColor" />
+    </svg>
+  ) : (
+    <svg className="ws-ico" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M1.5 3.5A1.5 1.5 0 0 1 3 2h3.1l1.4 1.5H13A1.5 1.5 0 0 1 14.5 5v7.5A1.5 1.5 0 0 1 13 14H3a1.5 1.5 0 0 1-1.5-1.5v-9z" fill="currentColor" />
+    </svg>
+  );
+}
+function FileSvg({ color }) {
+  return (
+    <svg className="ws-ico" viewBox="0 0 16 16" style={{ color }} aria-hidden="true">
+      <path d="M3.5 1.5A1.5 1.5 0 0 1 5 0h4.6L13 3.4V14.5A1.5 1.5 0 0 1 11.5 16h-6.5A1.5 1.5 0 0 1 3.5 14.5v-13zM9 1.5V4h2.5L9 1.5z" fill="currentColor" opacity="0.88" />
+    </svg>
+  );
+}
+function WorkspaceTree({ companyId, nodes, refreshKey, working, open, setOpen, height, setHeight }) {
+  const [data, setData] = useState(null);
+  const [folder, setFolder] = useState('');
+  const [expanded, setExpanded] = useState({});
+  const [lazyMap, setLazyMap] = useState({});
+  const [loadingDir, setLoadingDir] = useState({});
+  const [query, setQuery] = useState('');
+  const [err, setErr] = useState('');
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const lazyMapRef = useRef(lazyMap);
+  lazyMapRef.current = lazyMap;
+  const reqSeq = useRef(0);
+
+  const shellFoldersKey = useMemo(() => [...new Set(
+    (nodes || []).filter((n) => n.type === 'agent' && n.data?.shell !== 'off' && n.data?.shellFolder?.trim()).map((n) => n.data.shellFolder.trim()),
+  )].sort().join('|'), [nodes]);
+
+  const load = useCallback(async (pickedFolder = folder) => {
+    if (!companyId) return;
+    const seq = ++reqSeq.current;
+    const j = await api.workspace(companyId, pickedFolder);
+    if (seq !== reqSeq.current) return;
+    if (j?.error) { setErr(j.error); return; }
+    setErr('');
+    setData(j);
+    const activeFolder = j.folder || pickedFolder;
+    const toFetch = new Set();
+    const collectLazy = (list) => {
+      for (const e of list || []) {
+        if (e.type !== 'dir') continue;
+        if (e.lazy && expandedRef.current[e.path]) {
+          toFetch.add(e.path);
+          if (lazyMapRef.current[e.path]) collectLazy(lazyMapRef.current[e.path]);
+        } else if (e.children) {
+          collectLazy(e.children);
+        }
+      }
+    };
+    collectLazy(j.entries);
+    if (toFetch.size) {
+      const res = await Promise.all([...toFetch].map(async (p) => [p, await api.workspace(companyId, activeFolder, p)]));
+      if (seq !== reqSeq.current) return;
+      setLazyMap((prev) => {
+        const next = { ...prev };
+        for (const [p, r] of res) if (r && !r.error) next[p] = r.entries || [];
+        return next;
+      });
+    }
+  }, [companyId, folder]);
+
+  useEffect(() => {
+    if (!companyId) return;
+    load(folder);
+  }, [companyId, folder, refreshKey, load]);
+
+  useEffect(() => {
+    if (!companyId) return undefined;
+    const t = setTimeout(() => load(folder), 700);
+    return () => clearTimeout(t);
+  }, [shellFoldersKey, companyId, folder, load]);
+
+  useEffect(() => {
+    if (!companyId || !open || !working) return undefined;
+    const iv = setInterval(() => load(folder), 4000);
+    return () => clearInterval(iv);
+  }, [companyId, open, working, folder, load]);
+
+  useEffect(() => {
+    if (!companyId || !open) return undefined;
+    const onFocus = () => load(folder);
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [companyId, open, folder, load]);
+
+  const activeFolder = data?.folder || folder;
+  const folders = data?.folders || [];
+  const entries = data?.entries || [];
+  const totalFiles = useMemo(() => countFiles(entries), [entries]);
+  const q = query.trim().toLowerCase();
+  const visible = useMemo(() => (q ? filterTree(entries, q, lazyMap) : entries), [entries, q, lazyMap]);
+
+  const toggleDir = async (entry) => {
+    const nextOpen = !expanded[entry.path];
+    setExpanded((m) => ({ ...m, [entry.path]: nextOpen }));
+    if (nextOpen && entry.lazy && !lazyMap[entry.path] && !loadingDir[entry.path]) {
+      setLoadingDir((m) => ({ ...m, [entry.path]: true }));
+      const r = await api.workspace(companyId, activeFolder, entry.path);
+      setLoadingDir((m) => ({ ...m, [entry.path]: false }));
+      if (r && !r.error) setLazyMap((m) => ({ ...m, [entry.path]: r.entries || [] }));
+    }
+  };
+
+  const reveal = async (ev, relPath = '', isFile = false) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!companyId) return;
+    const j = await api.workspaceOpen(companyId, { folder: activeFolder, path: relPath, reveal: isFile });
+    if (j?.error) setErr(j.error);
+  };
+
+  const startResize = (ev) => {
+    ev.preventDefault();
+    const y0 = ev.clientY, h0 = height;
+    const move = (e) => setHeight(Math.max(96, Math.min(window.innerHeight * 0.65, h0 + (e.clientY - y0))));
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  };
+
+  const renderNodes = (list, depth = 0) => list.map((e) => {
+    const pad = { paddingLeft: 10 + depth * 14 };
+    if (e.type === 'dir') {
+      const kids = e.lazy ? (lazyMap[e.path] || []) : (e.children || []);
+      const isOpen = (q && kids.length > 0) || !!expanded[e.path];
+      const busy = !!loadingDir[e.path];
+      return (
+        <React.Fragment key={e.path}>
+          <div className={`ws-row ws-dir ${e.lazy && !isOpen ? 'is-lazy' : ''}`} style={pad} onClick={() => toggleDir(e)} title={e.path}>
+            <span className="ws-caret">{isOpen ? '▾' : '▸'}</span>
+            <FolderSvg open={isOpen} />
+            <span className="ws-name">{e.name}</span>
+            {busy && <span className="ws-meta">…</span>}
+            <button className="ghost ws-reveal" title="Open folder in Explorer" onClick={(ev) => reveal(ev, e.path, false)}>↗</button>
+          </div>
+          {isOpen && !busy && (kids.length > 0 ? renderNodes(kids, depth + 1) : <div className="ws-empty-dir" style={{ paddingLeft: 28 + depth * 14 }}>(empty)</div>)}
+        </React.Fragment>
+      );
+    }
+    const href = workspaceFileUrl(companyId, activeFolder, e.path);
+    const tip = `${e.path}\n${fmtSize(e.size)}${e.mtime ? ` · ${new Date(e.mtime).toLocaleString()}` : ''}\nClick to open in a new tab`;
+    return (
+      <div key={e.path} className="ws-row ws-file" style={pad}>
+        <a className="ws-link" href={href} target="_blank" rel="noopener noreferrer" title={tip}>
+          <span className="ws-caret" />
+          <FileSvg color={fileTone(e.name)} />
+          <span className="ws-name">{e.name}</span>
+          <span className="ws-meta">{fmtSize(e.size)}</span>
+        </a>
+        <button type="button" className="ghost ws-reveal" title="Reveal in folder" onClick={(ev) => reveal(ev, e.path, true)}>↗</button>
+      </div>
+    );
+  });
+
+  return (
+    <section className={`ws-pane ${open ? '' : 'closed'}`}>
+      <div className="ws-head">
+        <button className="ghost ws-toggle" onClick={() => setOpen(!open)} title={open ? 'Collapse workspace' : 'Expand workspace'}>
+          <span>{open ? '▾' : '▸'}</span>
+          <span className="ws-title">Workspace</span>
+          {totalFiles > 0 && <span className="ws-count">{totalFiles}</span>}
+        </button>
+        {open && folders.length > 1 && (
+          <select className="ws-folder" value={activeFolder} onChange={(e) => { setFolder(e.target.value); setExpanded({}); setLazyMap({}); }} title="Workspace folder">
+            {folders.map((f) => <option key={f} value={f}>{f}</option>)}
+          </select>
+        )}
+        <div className="spacer" />
+        <button className="ghost ws-btn" onClick={() => load(folder)} title="Refresh workspace files" disabled={!companyId}>↻</button>
+        <button className="ghost ws-btn" onClick={(ev) => reveal(ev, '', false)} title={data?.path ? `Open lab folder (${data.path})` : 'Open lab folder'} disabled={!companyId}>↗</button>
+      </div>
+      {open && (
+        <>
+          {totalFiles > 12 && (
+            <input className="ws-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter files…" />
+          )}
+          <div className="ws-tree" style={{ height }}>
+            {err && <div className="ws-empty warn">{err}</div>}
+            {!err && visible.length > 0 && renderNodes(visible, 0)}
+            {!err && !visible.length && (
+              <div className="ws-empty">
+                {q ? 'No matching files.' : 'No files in the lab folder yet.'}
+                {!q && activeFolder && <div className="ws-sub"><code>{activeFolder}</code></div>}
+              </div>
+            )}
+            {data?.truncated && <div className="ws-trunc">Some entries omitted (large workspace)</div>}
+          </div>
+          <div className="ws-resize" onPointerDown={startResize} title="Drag to resize" />
+        </>
+      )}
+    </section>
+  );
+}
+
 function Inspector({ node, s, update, onDelete, onShowBrowser, onWake, onMessage, onForget, onRestart }) {
   if (!node) {
     return (
@@ -1154,6 +1391,7 @@ function Flow() {
   const [banner, setBanner] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
   const [browserFocus, setBrowserFocus] = useState(null);
+  const [wsTick, setWsTick] = useState(0);
   const fileRef = useRef(null);
   const rf = useReactFlow();
 
@@ -1272,13 +1510,18 @@ function Flow() {
     if (!companyId) return undefined;
     setRun({}); setMessages([]); setMessagesOf(null); setCompanyState({ status: 'idle' }); setFlash({});
     const es = new EventSource(`/api/companies/${companyId}/events`);
-    let qt = null;
+    let qt = null, wt = null;
     const bump = () => { clearTimeout(qt); qt = setTimeout(refreshQuotas, 1500); };
+    const bumpWs = () => { clearTimeout(wt); wt = setTimeout(() => setWsTick((x) => x + 1), 600); };
     es.onmessage = (ev) => {
       let m; try { m = JSON.parse(ev.data); } catch { return; }
-      if (m.type === 'snapshot') { setRun(m.boxes || {}); setMessages(m.messages || []); setMessagesOf(companyId); setCompanyState(m.company || { status: 'idle' }); }
-      else if (m.type === 'box') { setRun((r) => ({ ...r, [m.id]: { ...r[m.id], ...m.patch } })); if (m.patch.status && m.patch.status !== 'working') bump(); }
-      else if (m.type === 'company') { setCompanyState(m.patch); if (m.patch.status === 'idle') bump(); }
+      if (m.type === 'snapshot') { setRun(m.boxes || {}); setMessages(m.messages || []); setMessagesOf(companyId); setCompanyState(m.company || { status: 'idle' }); bumpWs(); }
+      else if (m.type === 'box') {
+        setRun((r) => ({ ...r, [m.id]: { ...r[m.id], ...m.patch } }));
+        if (m.patch.status && m.patch.status !== 'working') { bump(); bumpWs(); }
+        else if (m.patch.activity?.step && /^writing\b|^running\b/i.test(m.patch.activity.step)) bumpWs();
+      }
+      else if (m.type === 'company') { setCompanyState(m.patch); if (m.patch.status === 'idle') bump(); bumpWs(); }
       else if (m.type === 'message') {
         const msg = m.message;
         setMessages((ms) => [...ms.slice(-499), msg]);
@@ -1289,7 +1532,7 @@ function Flow() {
         }
       }
     };
-    return () => { es.close(); clearTimeout(qt); };
+    return () => { es.close(); clearTimeout(qt); clearTimeout(wt); };
   }, [refreshQuotas, companyId]);
 
   // actions carry the canvas as you see it: the server saves it first, so the company always matches the screen
@@ -1523,8 +1766,13 @@ function Flow() {
             messages={messages} onFounderMessage={sendFounder} onSelect={selectBox} companyStatus={companyState.status}
             showAll={!!settings.showAllMessages} setShowAll={(v) => setSettings((x) => ({ ...x, showAllMessages: v }))} unread={unread} />
           </div>
-          <Inspector node={selected} s={run[selectedId]} update={update} onDelete={del} onWake={wake} onMessage={sendFounder} onForget={forget} onRestart={restart}
-            onShowBrowser={(id) => { setBrowserFocus(id); setSettings((x) => ({ ...x, browserOpen: true })); }} />
+          <div className="right-pane">
+            <WorkspaceTree key={companyId || 'none'} companyId={companyId} nodes={nodes} refreshKey={wsTick} working={nWorking > 0}
+              open={settings.workspaceOpen !== false} setOpen={(v) => setSettings((x) => ({ ...x, workspaceOpen: v }))}
+              height={settings.workspaceHeight || 220} setHeight={(h) => setSettings((x) => ({ ...x, workspaceHeight: h }))} />
+            <Inspector node={selected} s={run[selectedId]} update={update} onDelete={del} onWake={wake} onMessage={sendFounder} onForget={forget} onRestart={restart}
+              onShowBrowser={(id) => { setBrowserFocus(id); setSettings((x) => ({ ...x, browserOpen: true })); }} />
+          </div>
           <BrowserPanel open={!!settings.browserOpen} setOpen={(v) => setSettings((x) => ({ ...x, browserOpen: v }))}
             width={settings.browserWidth || 640} setWidth={(w) => setSettings((x) => ({ ...x, browserWidth: w }))}
             nodes={nodes} run={run} focusId={browserFocus} setFocusId={setBrowserFocus} companyId={companyId}

@@ -915,15 +915,25 @@ process.on('SIGBREAK', shutdown); // Windows: Ctrl+Break
 // A box can allow shell commands and file writes in ONE folder of the workspace (data/workspace/<folder>).
 // Claude: only the listed commands (Bash(<cmd>:*)) plus file tools. Codex: its workspace-write sandbox (writes only in
 // that folder, network on; it has no per-command list). Gemini: agy skips its permission checks, so it is opt-in in config.json.
+function normalizeWorkspaceFolder(folder) {
+  const parts = String(folder || '').replace(/\\/g, '/').replace(/^\/*workspace\//i, '')
+    .split('/').map((x) => x.trim()).filter((x) => x && x !== '.' && x !== '..').map(safeId);
+  return parts.length ? parts.join('/') : null;
+}
+function workspaceDir(folder) {
+  const rel = normalizeWorkspaceFolder(folder);
+  if (!rel) return null;
+  const dir = path.join(WORK, ...rel.split('/'));
+  if (!dir.startsWith(WORK + path.sep)) return null;
+  return { rel, dir };
+}
 function shellAccess(shell) {
   if (!shell || !shell.folder) return null;
-  const rel = String(shell.folder).replace(/\\/g, '/').replace(/^\/*workspace\//i, '').split('/').map((x) => x.trim()).filter((x) => x && x !== '.' && x !== '..').map(safeId).join(path.sep);
-  if (!rel) return null;
-  const dir = path.join(WORK, rel);
-  if (!dir.startsWith(WORK + path.sep)) return null;
-  fs.mkdirSync(dir, { recursive: true });
+  const w = workspaceDir(shell.folder);
+  if (!w) return null;
+  fs.mkdirSync(w.dir, { recursive: true });
   const commands = [...new Set(String(shell.commands || '').split(/[\s,]+/).map((c) => c.trim()).filter((c) => /^[\w.+-]+$/.test(c)))].slice(0, 40);
-  return { dir, commands }; // no commands listed: every command except SHELL_BLOCKED
+  return { dir: w.dir, commands }; // no commands listed: every command except SHELL_BLOCKED
 }
 // Destructive commands refused to Claude boxes (Claude Code's deny rules win over its allow rules).
 // A guardrail, not a wall: a script or another program can still delete files. Codex and agy only get told.
@@ -1394,6 +1404,120 @@ async function deleteCompany(c) {
   companies.delete(c.id);
 }
 
+// ---------- company workspace tree ----------
+const WORKSPACE_LAZY_DIRS = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv', '.cache', '.pytest_cache', '.mypy_cache']);
+const WORKSPACE_MIME = {
+  '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.xml': 'application/xml; charset=utf-8', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.bmp': 'image/bmp', '.avif': 'image/avif',
+  '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.markdown': 'text/plain; charset=utf-8',
+  '.csv': 'text/plain; charset=utf-8', '.tsv': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8',
+  '.yml': 'text/plain; charset=utf-8', '.yaml': 'text/plain; charset=utf-8', '.toml': 'text/plain; charset=utf-8',
+  '.ini': 'text/plain; charset=utf-8', '.env': 'text/plain; charset=utf-8', '.sql': 'text/plain; charset=utf-8',
+  '.py': 'text/plain; charset=utf-8', '.ts': 'text/plain; charset=utf-8', '.tsx': 'text/plain; charset=utf-8', '.jsx': 'text/plain; charset=utf-8',
+  '.c': 'text/plain; charset=utf-8', '.h': 'text/plain; charset=utf-8', '.cpp': 'text/plain; charset=utf-8', '.hpp': 'text/plain; charset=utf-8',
+  '.rs': 'text/plain; charset=utf-8', '.go': 'text/plain; charset=utf-8', '.java': 'text/plain; charset=utf-8', '.rb': 'text/plain; charset=utf-8', '.php': 'text/plain; charset=utf-8',
+  '.sh': 'text/plain; charset=utf-8', '.bat': 'text/plain; charset=utf-8', '.ps1': 'text/plain; charset=utf-8',
+};
+const pathInside = (parent, child) => {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+function companyWorkspaceFolders(c) {
+  const def = normalizeWorkspaceFolder(`lab-${c.id || 'main'}`);
+  const out = [];
+  const add = (f) => { const n = normalizeWorkspaceFolder(f); if (n && !out.includes(n)) out.push(n); };
+  if (def) add(def);
+  for (const n of c.nodes || []) {
+    if (n.type === 'agent' && n.data?.shell !== 'off' && n.data?.shellFolder?.trim()) add(n.data.shellFolder);
+  }
+  return out;
+}
+function resolveWorkspaceFolder(c, requested) {
+  const folders = companyWorkspaceFolders(c);
+  let pick = requested ? normalizeWorkspaceFolder(requested) : null;
+  if (pick && !folders.includes(pick)) throw new Error('Workspace folder not associated with this company');
+  if (!pick) {
+    pick = folders.find((f) => { const w = workspaceDir(f); return w && fs.existsSync(w.dir); }) || folders[0];
+  }
+  const w = workspaceDir(pick);
+  if (!w) throw new Error('Invalid workspace folder');
+  return { folder: w.rel, dir: w.dir, folders };
+}
+function resolveInWorkspace(baseDir, relPath = '') {
+  const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const full = path.resolve(baseDir, clean);
+  if (!pathInside(baseDir, full)) throw new Error('Outside the workspace folder');
+  if (fs.existsSync(baseDir) && fs.existsSync(full)) {
+    const realBase = fs.realpathSync(baseDir), realFull = fs.realpathSync(full);
+    if (!pathInside(realBase, realFull)) throw new Error('Outside the workspace folder');
+  }
+  return full;
+}
+function mimeForWorkspaceFile(fullPath) {
+  const ext = path.extname(fullPath).toLowerCase();
+  if (WORKSPACE_MIME[ext]) return WORKSPACE_MIME[ext];
+  try {
+    const fd = fs.openSync(fullPath, 'r');
+    const b = Buffer.alloc(4096);
+    const n = fs.readSync(fd, b, 0, b.length, 0);
+    fs.closeSync(fd);
+    if (isTextBuf(b.subarray(0, n))) return 'text/plain; charset=utf-8';
+  } catch {}
+  return 'application/octet-stream';
+}
+function listWorkspaceTree(baseDir, subDir = '') {
+  const exists = fs.existsSync(baseDir);
+  if (!exists) return { exists: false, entries: [], truncated: false };
+  const targetDir = subDir ? resolveInWorkspace(baseDir, subDir) : baseDir;
+  let st;
+  try { st = fs.statSync(targetDir); } catch { return { exists: true, entries: [], truncated: false }; }
+  if (!st.isDirectory()) return { exists: true, entries: [], truncated: false };
+  const realBase = fs.realpathSync(baseDir);
+  const singleLevel = !!subDir;
+  const maxDepth = singleLevel ? 0 : 6;
+  const maxEntries = singleLevel ? 400 : 1500;
+  let count = 0, truncated = false;
+  const sortEntries = (list) => list.sort((a, b) => (a.type !== b.type ? (a.type === 'dir' ? -1 : 1) : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })));
+  const walk = (dir, relPrefix, depth) => {
+    let dirents;
+    try { dirents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+    const out = [];
+    for (const d of dirents) {
+      if (count >= maxEntries) { truncated = true; break; }
+      const full = path.join(dir, d.name);
+      let isDir = d.isDirectory(), isFile = d.isFile(), size = 0, mtime = 0;
+      try {
+        if (d.isSymbolicLink()) {
+          const real = fs.realpathSync(full);
+          if (!pathInside(realBase, real)) continue;
+        }
+        const s = fs.statSync(full);
+        isDir = s.isDirectory(); isFile = s.isFile(); size = s.size; mtime = s.mtimeMs;
+      } catch { continue; }
+      if (!isDir && !isFile) continue;
+      count++;
+      const rel = relPrefix ? `${relPrefix}/${d.name}` : d.name;
+      if (isDir) {
+        const lazy = singleLevel || WORKSPACE_LAZY_DIRS.has(d.name) || depth >= maxDepth || count >= maxEntries;
+        out.push(lazy ? { name: d.name, path: rel, type: 'dir', lazy: true } : { name: d.name, path: rel, type: 'dir', children: walk(full, rel, depth + 1) });
+      } else {
+        out.push({ name: d.name, path: rel, type: 'file', size, mtime });
+      }
+    }
+    return sortEntries(out);
+  };
+  const prefix = String(subDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  return { exists: true, entries: walk(targetDir, prefix, 0), truncated };
+}
+function openInOS(targetPath, reveal = false) {
+  if (IS_WIN) execFile('explorer.exe', [reveal ? `/select,${targetPath}` : targetPath], () => {});
+  else if (process.platform === 'darwin') execFile('open', reveal ? ['-R', targetPath] : [targetPath], () => {});
+  else execFile('xdg-open', [reveal ? path.dirname(targetPath) : targetPath], () => {});
+}
+
 // ---------- http ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json' };
 function send(res, code, body, type = 'application/json') {
@@ -1493,6 +1617,59 @@ const server = http.createServer(async (req, res) => {
         nodes: Array.isArray(body.nodes) ? body.nodes : [], edges: Array.isArray(body.edges) ? body.edges : [] });
       saveCompany(c);
       return send(res, 200, { id: c.id });
+    }
+    const wm = url.pathname.match(/^\/api\/companies\/([\w-]+)\/workspace(?:\/(open|raw)(?:\/(.*))?)?$/);
+    if (wm) {
+      const c = companies.get(wm[1]), sub = wm[2] || '';
+      if (!c || !okId(wm[1])) return send(res, 404, { error: 'This company no longer exists' });
+      if (!sub && req.method === 'GET') {
+        try {
+          const { folder, dir, folders } = resolveWorkspaceFolder(c, url.searchParams.get('folder') || '');
+          const subDir = url.searchParams.get('dir') || '';
+          return send(res, 200, { folder, path: dir, folders, dir: subDir, ...listWorkspaceTree(dir, subDir) });
+        } catch (e) { return send(res, 400, { error: e.message }); }
+      }
+      if (sub === 'open' && req.method === 'POST') {
+        try {
+          const body = await readBody(req);
+          const { folder, dir } = resolveWorkspaceFolder(c, body.folder || '');
+          const rel = String(body.path || '').trim();
+          if (!rel && !fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+          const target = rel ? resolveInWorkspace(dir, rel) : dir;
+          if (!fs.existsSync(target)) return send(res, 404, { error: 'File or folder no longer exists' });
+          openInOS(target, !!body.reveal && !!rel);
+          return send(res, 200, { ok: true, folder, path: target });
+        } catch (e) { return send(res, 400, { error: e.message }); }
+      }
+      if (sub === 'raw' && req.method === 'GET') {
+        const rest = wm[3] || '';
+        const slash = rest.indexOf('/');
+        if (slash <= 0) return send(res, 400, 'missing file path', 'text/plain');
+        let folder, relPath;
+        try {
+          folder = decodeURIComponent(rest.slice(0, slash));
+          relPath = rest.slice(slash + 1).split('/').map((s) => decodeURIComponent(s)).join('/');
+        } catch { return send(res, 400, 'invalid path encoding', 'text/plain'); }
+        let full;
+        try {
+          const { dir } = resolveWorkspaceFolder(c, folder);
+          full = resolveInWorkspace(dir, relPath);
+        } catch (e) { return send(res, 403, e.message, 'text/plain'); }
+        let st;
+        try { st = fs.statSync(full); } catch { return send(res, 404, 'not found', 'text/plain'); }
+        if (st.isDirectory()) {
+          const idx = path.join(full, 'index.html');
+          if (fs.existsSync(idx) && fs.statSync(idx).isFile()) { full = idx; st = fs.statSync(idx); }
+          else return send(res, 404, 'not a file', 'text/plain');
+        }
+        if (!st.isFile()) return send(res, 404, 'not a file', 'text/plain');
+        res.writeHead(200, { 'Content-Type': mimeForWorkspaceFile(full), 'Content-Length': st.size, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        const stream = fs.createReadStream(full);
+        stream.on('error', () => { if (!res.headersSent) send(res, 500, 'read error', 'text/plain'); else res.end(); });
+        stream.pipe(res);
+        return;
+      }
+      return send(res, 404, { error: 'unknown workspace route' });
     }
     const cm = url.pathname.match(/^\/api\/companies\/([\w-]+)(?:\/(\w+))?$/);
     if (cm) {
