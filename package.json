@@ -1,6 +1,6 @@
 {
   "name": "my-agent-company",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Canvas to run a company of Claude, GPT (Codex) and Gemini agents",
   "license": "MIT",

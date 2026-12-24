@@ -27,7 +27,8 @@ It uses the CLIs you are already logged into, so it runs on your subscriptions, 
    | Codex extension for VS Code, Cursor or Windsurf | Optional (its CLI is found automatically) | Optional (shared) |
    | Antigravity | Required | Optional (shared) |
 
-3. Double-click `start.bat`, or run `node server.js` and open http://localhost:4321. The dot next to each provider at the top turns green when its CLI is found.
+3. Download [my-agent-company.zip](https://github.com/Lucien-Script/my-agent-company/releases/latest) and unzip it.
+4. Double-click `start.bat`, or run `node server.js` and open http://localhost:4321. The dot next to each provider at the top turns green when its CLI is found.
 
 There is nothing else to install. Tested on Windows only.
 
