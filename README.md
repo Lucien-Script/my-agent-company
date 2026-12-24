@@ -9,7 +9,7 @@ It uses the CLIs you are already logged into, so it runs on your subscriptions, 
 
 ## Start
 
-1. Install [Node.js](https://nodejs.org) 22 or newer.
+1. Install [Node.js](https://nodejs.org) 22 or newer, unless you already have it. The app itself runs on it.
 2. Install at least one of these CLIs and log in once:
 
    | Agent | Install | Log in |
@@ -18,7 +18,16 @@ It uses the CLIs you are already logged into, so it runs on your subscriptions, 
    | GPT | `npm i -g @openai/codex` | run `codex` |
    | Gemini | `curl -fsSL https://antigravity.google/cli/install.cmd -o install.cmd && install.cmd && del install.cmd` (Windows) | run `agy` |
 
-3. Double-click `start.bat`, or run `node server.js` and open http://localhost:4321.
+   Already have the desktop app? You still need the CLI, but some steps are optional:
+
+   | You have | Install the CLI | Log in |
+   |---|---|---|
+   | Claude Desktop | Required | Required |
+   | Codex app | Required | Optional (shared) |
+   | Codex extension for VS Code, Cursor or Windsurf | Optional (its CLI is found automatically) | Optional (shared) |
+   | Antigravity | Required | Optional (shared) |
+
+3. Double-click `start.bat`, or run `node server.js` and open http://localhost:4321. The dot next to each provider at the top turns green when its CLI is found.
 
 There is nothing else to install. Tested on Windows only.
 
