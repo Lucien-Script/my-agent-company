@@ -1,6 +1,6 @@
 {
   "port": 4321,
-  "timeoutSec": 900,
+  "timeoutSec": 86400,
   "maxParallelPerProvider": 2,
   "maxTurnsPerAgent": 0,
   "browserIdleMinutes": 30,

@@ -107,7 +107,7 @@ function Card({ id, color, kicker, title, sub, selected, children, target = true
   );
 }
 
-// Agents and councils are drawn as people: an avatar in the provider's colour, the name and role under it.
+// Agents and councils are drawn as people: an avatar in the provider's colour, the name under it.
 const AVATAR = 68, MINI = 46, OVERLAP = 14;
 const PRESENCE = { working: 'busy', queued: 'busy', continuing: 'busy', waiting: 'away', sleeping: 'away', resting: 'warn', limit: 'warn', error: 'err', done: 'ok', stopped: 'off' };
 function Avatar({ color, size = AVATAR, presence, chair, title }) {
@@ -121,7 +121,7 @@ function Avatar({ color, size = AVATAR, presence, chair, title }) {
     </div>
   );
 }
-function Person({ id, color, avatar, anchor, meta, name, role, selected, warn, children }) {
+function Person({ id, color, avatar, anchor, meta, name, selected, warn, children }) {
   const { run } = useContext(RunCtx);
   const s = run[id];
   return (
@@ -129,7 +129,6 @@ function Person({ id, color, avatar, anchor, meta, name, role, selected, warn, c
       <Handle type="target" position={Position.Left} style={{ left: `calc(50% - ${anchor.half}px)`, top: anchor.cy }} />
       {avatar}
       <div className="p-name">{name}</div>
-      {role && <div className="p-role">{role}</div>}
       {meta && <div className="p-meta">{meta}</div>}
       <StatusPill s={s} />
       <Activity s={s} />
@@ -157,7 +156,7 @@ function AgentNode({ id, data, selected }) {
   const bm = browserMode(data);
   const kick = [p.label.toUpperCase(), data.model, data.effort, bm === 'own' ? '🌐' : null].filter(Boolean).join(' · ');
   return <Person id={id} color={p.color} anchor={faceOf('agent')} avatar={<Avatar color={p.color} presence={PRESENCE[run[id]?.status]} title={p.label} />} meta={kick}
-    name={data.name || 'Agent'} role={data.role} selected={selected} warn={missing ? `${p.label} CLI not found` : null} />;
+    name={data.name || 'Agent'} selected={selected} warn={missing ? `${p.label} CLI not found` : null} />;
 }
 function CouncilNode({ id, data, selected }) {
   const { health, run } = useContext(RunCtx);
@@ -558,6 +557,16 @@ function AgentControls({ node, s, onWake, onMessage, onForget, onRestart }) {
   );
 }
 
+function TimeoutField({ d, set }) {
+  const { timeoutHours } = useContext(RunCtx); // the default, from config.json
+  if (d.provider === 'mock') return null;
+  return (
+    <Field label="Timeout (hours per turn)">
+      <input type="number" min="0" max="596" step="any" value={d.timeoutHours ?? timeoutHours} placeholder={`${timeoutHours} (default)`}
+        onChange={(e) => set({ timeoutHours: e.target.value })} title="A turn that lasts longer is stopped. Applies from the agent's next turn. Empty: the default." />
+    </Field>
+  );
+}
 function DepartmentField({ d, set }) {
   const { departments } = useContext(RunCtx);
   return (
@@ -922,6 +931,7 @@ function Inspector({ node, s, update, onDelete, onShowBrowser, onWake, onMessage
             <Field label="Effort"><EffortPicker provider={d.provider} model={d.model || ''} value={d.effort || ''} onChange={(v) => set({ effort: v })} /></Field>
           </div>
           <CatalogNote provider={d.provider} />
+          <TimeoutField d={d} set={set} />
           <Field label="Browser">
             <div className="custom-model">
               <select value={browserMode(d)} onChange={(e) => set({ browser: e.target.value })} disabled={d.provider === 'mock'}>
@@ -1380,6 +1390,7 @@ function Flow() {
   const nodesRef = useRef([]), edgesRef = useRef([]), undoRef = useRef({}), framesRef = useRef({});
   const companyRef = useRef(null), savedKey = useRef(''), pendingSave = useRef(null);
   const [health, setHealth] = useState({});
+  const [timeoutHours, setTimeoutHours] = useState(24);
   const [quotas, setQuotas] = useState(null);
   const [catalog, setCatalog] = useState({});
   const [modelsBusy, setModelsBusy] = useState(false);
@@ -1495,7 +1506,7 @@ function Flow() {
 
   const refreshQuotas = useCallback(() => fetch('/api/quotas').then((r) => r.json()).then(setQuotas).catch(() => {}), []);
   useEffect(() => {
-    fetch('/api/health').then((r) => r.json()).then((j) => setHealth(j.providers || {}))
+    fetch('/api/health').then((r) => r.json()).then((j) => { setHealth(j.providers || {}); if (j.timeoutSec > 0) setTimeoutHours(Math.round(j.timeoutSec / 36) / 100); })
       .catch(() => setBanner('Server not reachable. Start it with: node server.js'));
     refreshQuotas();
     refreshFiles();
@@ -1709,7 +1720,7 @@ function Flow() {
   useEffect(() => { document.title = `${totalUnread ? `(${totalUnread}) ` : ''}${current?.name ? `${current.name} · ` : ''}My agent company`; }, [totalUnread, current?.name]);
 
   return (
-    <RunCtx.Provider value={{ run, health, catalog, modelsBusy, refreshModels: () => loadModels(true), updateEdge, files, filesFolder, refreshFiles, departments }}>
+    <RunCtx.Provider value={{ run, health, timeoutHours, catalog, modelsBusy, refreshModels: () => loadModels(true), updateEdge, files, filesFolder, refreshFiles, departments }}>
       <div className="app">
         <header className="top">
           <div className="brand" title={current?.name || ''}><span className="logo">◆</span><span className="brand-name">{current?.name || 'My agent company'}</span></div>

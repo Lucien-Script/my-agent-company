@@ -159,7 +159,7 @@ When no plan limit is reported, set your own budget in `config.json` (`budget.ru
 - `dataDir`: where the data folder is (default: `%LOCALAPPDATA%\AgentCompany` on Windows).
 - `browserPath`: Chrome or Edge to use for agents' browsers (found automatically if empty).
 - `browserSkipPermissions` (gemini only): see Agents' browsers.
-- `timeoutSec`: max seconds per call (default 900).
+- `timeoutSec`: max seconds per agent turn (default 86400, i.e. 24 hours). Each agent can have its own limit: **Timeout** in its panel.
 - `browserIdleMinutes`: an agent's own browser closes after this many minutes without use (default 30).
 - `maxTurnsPerAgent`: hard cap on each agent's turns from Start to Stop; 0 (default) means no limit.
 

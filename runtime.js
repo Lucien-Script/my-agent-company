@@ -15,6 +15,9 @@ const cut = (t, n) => { const s = String(t ?? ''); return s.length > n ? s.slice
 const browserMode = (d) => (d?.provider === 'mock' || d?.browser === 'off' ? 'off' : 'own');
 const isActor = (n) => n.type === 'agent' || n.type === 'council';
 const LETTERS = 'ABCD';
+// time limit of one turn, set in hours on the agent's box; empty or invalid: timeoutSec of config.json.
+// At least 1 minute, at most what a Node timer can hold (about 24 days: beyond, it would fire at once)
+const turnTimeoutMs = (d) => { const h = Number(d?.timeoutHours); return h > 0 ? Math.min(Math.max(h * 3600e3, 60e3), 2 ** 31 - 1) : undefined; };
 // errors that mean "out of quota for now": the agent rests and retries, however long it takes
 const LIMIT_RE = /rate.?limit|usage limit|quota|\b429\b|too many requests|limit (reached|exceeded)|out of (credits|usage)|resets? (at|in)\b|capacity/i;
 const RETRY_MS = [30e3, 120e3, 600e3]; // other errors: 3 retries, then the agent shows the error
@@ -281,14 +284,14 @@ function createRuntime({ runAgent, withSlot, killTree, fileInfo, readText, saveR
     const s = sessions[node.id];
     const canResume = s && s.provider === d.provider && s.id && d.provider !== 'mock' && !noResume[d.provider];
     let prompt = await agentPrompt(node, b, inbox, kickoff, why, canResume, files);
-    let r = await call(node.id, { provider: d.provider, model: d.model, effort: d.effort, prompt, ...access, browser, shell: shellOf(d), session: canResume ? s.id : null });
+    let r = await call(node.id, { provider: d.provider, model: d.model, effort: d.effort, prompt, ...access, browser, shell: shellOf(d), timeoutMs: turnTimeoutMs(d), session: canResume ? s.id : null });
     if (canResume && r.error && co.status === 'running' && !shuttingDown && !LIMIT_RE.test(r.error)) {
       // the CLI could not resume its conversation: start a new one, with the journal
       if (/unexpected argument|unrecognized|unknown (flag|option|argument)|Usage:/i.test(r.error)) noResume[d.provider] = true; // this CLI version can't resume this way
       delete sessions[node.id];
       patchBox(node.id, { phase: 'starting a new conversation' });
       prompt = await agentPrompt(node, b, inbox, kickoff, why, false, files);
-      r = await call(node.id, { provider: d.provider, model: d.model, effort: d.effort, prompt, ...access, browser, shell: shellOf(d), session: null });
+      r = await call(node.id, { provider: d.provider, model: d.model, effort: d.effort, prompt, ...access, browser, shell: shellOf(d), timeoutMs: turnTimeoutMs(d), session: null });
     }
     if (r.sessionId && d.provider !== 'mock') { sessions[node.id] = { provider: d.provider, id: r.sessionId, at: new Date().toISOString() }; saveSessions(); }
     if (r.error) { const e = new Error(r.error); e.fatal = !!r.fatal; throw e; }

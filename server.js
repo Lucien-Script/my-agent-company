@@ -18,7 +18,7 @@ const LEGACY_DATA = path.join(ROOT, 'data'); // before v0.9, data lived next to 
 // ---------- config ----------
 const DEFAULTS = {
   port: 4321,
-  timeoutSec: 900,
+  timeoutSec: 86400, // 24 h per turn; each agent can have its own (Timeout in its panel)
   maxParallelPerProvider: 2,
   providers: {
     claude: { label: 'Claude', command: 'claude', extraArgs: [], defaultModel: '', usageApi: true, budget: { window: '5h', runs: 0, tokens: 0 } },
@@ -942,17 +942,17 @@ const SHELL_BLOCKED = ['rm', 'rmdir', 'del', 'erase', 'rd', 'Remove-Item', 'ri',
   'git push --force', 'git push -f', 'git clean', 'git reset --hard', 'wsl --unregister', 'wsl --shutdown'];
 
 // ---------- run one agent call ----------
-async function runAgent({ provider, model, effort, prompt, dirs, images, browser, session, shell, onActivity }, setChild) {
+async function runAgent({ provider, model, effort, prompt, dirs, images, browser, session, shell, timeoutMs, onActivity }, setChild) {
   const p = cfg.providers[provider];
   if (!p) return { error: `Unknown provider ${provider}` };
   if (provider === 'mock') return runMock(prompt);
   const exe = resolved[provider] || (resolved[provider] = await resolveCommand(provider));
   if (!exe) return { error: `${p.label} CLI not found. ${INSTALL_HINT[provider] || ''}`, notRun: true };
-  try { return await runAgentWith(p, impl0(provider), exe, { provider, model, effort, prompt, dirs, images, browser, session, shell, onActivity }, setChild); }
+  try { return await runAgentWith(p, impl0(provider), exe, { provider, model, effort, prompt, dirs, images, browser, session, shell, timeoutMs, onActivity }, setChild); }
   catch (e) { return { error: e.message, notRun: true }; }
 }
 const impl0 = (provider) => PROVIDERS[provider];
-async function runAgentWith(p, impl, exe, { provider, model, effort, prompt, dirs, images, browser, session, shell, onActivity }, setChild) {
+async function runAgentWith(p, impl, exe, { provider, model, effort, prompt, dirs, images, browser, session, shell, timeoutMs, onActivity }, setChild) {
   // live activity: the current step, when it began, when the CLI last said anything, and whether it is an outside command
   const act = { step: 'starting', stepAt: Date.now(), lastAt: Date.now(), tool: false };
   let lineBuf = '', lastEmit = 0, emitTimer = null;
@@ -1023,7 +1023,7 @@ async function runAgentWith(p, impl, exe, { provider, model, effort, prompt, dir
     session: session ? String(session).replace(/[^\w.:-]/g, '') : '',
   });
   let r;
-  try { r = await runProcess(exe, [...args, ...(p.extraArgs || [])], { input, onSpawn: setChild, cwd, onStdout, onStderr }); }
+  try { r = await runProcess(exe, [...args, ...(p.extraArgs || [])], { input, onSpawn: setChild, cwd, timeoutMs, onStdout, onStderr }); }
   finally { release?.(); clearTimeout(emitTimer); }
   const parsed = impl.parse(r.stdout, outFile);
   fs.unlink(outFile, () => {});
@@ -1535,7 +1535,7 @@ function readBody(req, limit = 4 << 20) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
-    if (url.pathname === '/api/health') return send(res, 200, { platform: process.platform, providers: await health() });
+    if (url.pathname === '/api/health') return send(res, 200, { platform: process.platform, timeoutSec: cfg.timeoutSec, providers: await health() });
     if (url.pathname === '/api/quotas') return send(res, 200, await quotas());
     if (url.pathname === '/api/models') return send(res, 200, await models(url.searchParams.has('refresh')));
     if (url.pathname === '/api/files') return send(res, 200, { folder: COMPANY, files: listCompanyFiles() });
